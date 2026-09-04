@@ -22,7 +22,7 @@ providing strongly typed protocol layers and symmetric binary serialization.
 - Parse complete protocol stacks with built-in layer bindings, or register
   custom bindings for application protocols.
 - Add custom protocols by implementing the `PacketLayer` trait.
-- Read and write live packets and offline PCAP files.
+- Read and write live packets and PCAP files. Read PCAPNG and gzip-compressed captures.
 - Compile the core packet and layer APIs without `std`.
 
 ## Usage
@@ -193,7 +193,12 @@ bindings where the next layer type is selected dynamically. Return
 Packet parsing and construction work directly with byte slices and do not
 require a network interface.
 
-Use `PcapFile::open` and `try_iter()` to decode packets. For an exact copy,
+Use `CaptureReader::open` from `nata::datalink::pcapfile` to detect PCAP,
+PCAPNG and gzip-compressed versions of either format. Its
+`next_capture_packet()` returns the link type, original length and packet
+bytes for comparison with TShark. Use `try_iter()` for decoded packets.
+
+For classic PCAP, use `PcapFile::open` and `try_iter()` to decode packets. For an exact copy,
 read `next_record()?` and use `write_record` with the original global header.
 The [PCAP example](examples/read_write_pcap.rs) preserves the link type,
 timestamp, original length and captured bytes. `PcapFileReader` and
@@ -233,7 +238,7 @@ implementations with `Interface::from_parts`.
 Run the same checks as CI inside the cached Docker environment:
 
 ```sh
-docker compose run --rm build just ci
+docker compose run --rm build just ci-stable
 ```
 
 List the available build, test, lint, and coverage commands with:
@@ -241,6 +246,15 @@ List the available build, test, lint, and coverage commands with:
 ```sh
 docker compose run --rm build just
 ```
+
+Run only the TShark compatibility suite with:
+
+```sh
+docker compose run --rm build just tshark-test
+```
+
+The container includes the pinned TShark version and fetches the pinned
+Wireshark capture corpus when needed.
 
 ## License
 
