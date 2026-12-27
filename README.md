@@ -21,7 +21,7 @@ providing strongly typed protocol layers and symmetric binary serialization.
   checksums, and TCP/UDP checksums.
 - Parse complete protocol stacks with built-in layer bindings, or register
   custom bindings for application protocols.
-- Add custom protocols by implementing the `Layer` and `LayerExt` traits.
+- Add custom protocols by implementing the `PacketLayer` trait.
 - Read and write live packets and offline PCAP files.
 - Compile the core packet and layer APIs without `std`.
 
@@ -37,65 +37,95 @@ configuration.
 
 ## Quick start
 
-The example below creates an Ethernet/IPv4/UDP packet containing a raw payload.
-`finalize` fills in the dependent length and checksum fields before the packet
-is serialized. The resulting bytes are then parsed back into the same four
-layers.
+Build a packet with chained calls or compose the same layers with `/`.
+Both forms infer protocol identifiers and resolve automatic fields in the
+same order. The builder finalizes at `build()`. With `/`, choose when
+to finalize.
 
 ```rust
-use nata::{
-    is_layer,
-    layer::{
-        ether::{Ether, EtherType, MacAddress},
-        ip::{IpProtocol, Ipv4},
-        raw::Raw,
-        udp::Udp,
-        LayerOwned,
-    },
-    packet::{Packet, PacketParser},
-};
+use nata::prelude::*;
+use std::net::Ipv4Addr;
 
-fn main() {
-    let layers: Vec<LayerOwned> = vec![
-        Box::new(Ether {
-            dst: MacAddress([0x02, 0x00, 0x00, 0x00, 0x00, 0x02]),
-            src: MacAddress([0x02, 0x00, 0x00, 0x00, 0x00, 0x01]),
-            ether_type: EtherType::IPv4,
-        }),
-        Box::new(Ipv4 {
-            src: 0xc000_0201, // 192.0.2.1
-            dst: 0xc633_6402, // 198.51.100.2
-            ttl: 64,
-            protocol: IpProtocol::UDP,
-            ..Ipv4::default()
-        }),
-        Box::new(Udp {
-            sport: 40_000,
-            dport: 53,
-            ..Udp::default()
-        }),
-        Box::new(Raw {
-            data: b"hello from nata".to_vec(),
-            ..Raw::default()
-        }),
-    ];
+fn main() -> Result<(), PacketError> {
+    let ethernet = Ether::new(
+        MacAddress::new([0x02, 0, 0, 0, 0, 1]),
+        MacAddress::new([0x02, 0, 0, 0, 0, 2]),
+    );
+    let ip = Ipv4::new(
+        Ipv4Addr::new(192, 0, 2, 1),
+        Ipv4Addr::new(198, 51, 100, 2),
+    );
 
-    let mut packet = Packet::from_layers(layers);
-    packet.finalize().unwrap();
+    let built = Packet::builder()
+        .layer(ethernet.clone())
+        .layer(ip.clone())
+        .layer(Udp::new(40_000, 53))
+        .payload(b"hello")
+        .build()?;
 
-    let bytes = packet.to_bytes().unwrap();
-    let (rest, parsed) = PacketParser::new().parse_packet::<Ether>(&bytes).unwrap();
+    let composed = ethernet / ip / Udp::new(40_000, 53) / Raw::new(b"hello");
+    let bytes = composed.finalize_into_bytes()?;
+    assert_eq!(bytes, built.to_bytes()?);
 
-    assert!(rest.is_empty());
-    assert_eq!(parsed.layers().len(), 4);
-    assert!(is_layer!(parsed.layers()[0], Ether));
-    assert!(is_layer!(parsed.layers()[1], Ipv4));
-    assert!(is_layer!(parsed.layers()[2], Udp));
-    assert!(is_layer!(parsed.layers()[3], Raw));
+    let parsed = parse(&bytes)?;
+    assert_eq!(parsed.summary(), "Ether / Ipv4 / Udp / Raw");
+    assert_eq!(parsed.payload(), Some(&b"hello"[..]));
+    Ok(())
 }
 ```
 
-The same program is available as [`examples/build_packet.rs`](examples/build_packet.rs).
+To start a composition with a custom layer, use `Packet::from_layer(custom)`
+or `custom.into_packet()`. See [the builder example](examples/build_packet.rs).
+
+## Encoding and editing
+
+| Operation | Effect |
+| --- | --- |
+| `finalize()` | Refresh automatic fields in place, starting with protocol identifiers and then working from the payload outward |
+| `to_bytes()`, `into_bytes()` | Encode stored fields exactly, borrowing or consuming the packet |
+| `encode_into(&mut buffer)` | Append exact bytes to a reusable vector |
+| `finalize_into_bytes()` | Finalize and consume the packet |
+| `validate()` | Check supported protocol identifiers, IP versions, offsets and lengths |
+| `verify_checksums()` | Return a status for each supported checksum without changing any fields |
+
+`len()` counts layers. `encoded_len()` counts bytes. Exact packet encoding
+returns `PacketError::Unresolved` if automatic fields are pending. Taking a
+mutable layer reference or changing the layer list marks calculated fields
+for recalculation. Use `finalize()` after editing.
+
+Header setters pin supplied values, including zero and protocol defaults.
+For example, `Ipv4::default().protocol(IpProtocol::TCP) / Udp::default()`
+keeps TCP for intentional protocol tests. `validate()` reports the mismatch.
+Read a managed field with `ip.protocol.get()`, override it with
+`ip.protocol.set(value)`, or restore inference with `ip.protocol.reset()`.
+Unknown layer pairs retain the stored protocol identifier. A standalone TCP
+or UDP header needs an explicit checksum if it has no IP context.
+
+Parsed fields retain captured values. To edit a capture and recalculate
+dependent fields, opt in before finalizing. Explicit overrides survive.
+
+```rust
+use nata::prelude::*;
+
+fn edit(bytes: &[u8]) -> Result<Vec<u8>, PacketError> {
+    let mut packet = parse(bytes)?;
+    packet.enable_auto_fields().set_payload(b"replacement");
+    if let Some(ip) = packet.get_mut::<Ipv4>() {
+        ip.ttl = 64;
+    }
+    packet.finalize_into_bytes()
+}
+```
+
+`get::<T>()`, `get_mut::<T>()` and `remove::<T>()` select the first matching
+layer. Use `get_nth::<T>(n)` or `get_all_mut::<T>()` for repeated headers.
+`insert` and `replace` use zero-based layer indices. `set_payload` replaces
+a terminal `Raw` layer or appends one, preserving decoded application layers.
+
+Live and offline PCAP readers report `PacketError::TrailingData` through
+`DataLinkError::PacketError` if a parser leaves bytes unread. With custom
+bindings, bind the remaining payload to `Raw` to keep it in the packet.
+Use `parse_partial` on a byte slice to handle the remainder separately.
 
 See the [API documentation](https://docs.rs/nata) and
 [examples](https://github.com/sharksforarms/nata/tree/master/examples) for
@@ -103,13 +133,13 @@ custom layers, offline PCAP processing, and live packet capture and injection.
 
 ## Cargo features
 
-Nata enables `std` by default. This provides libpnet interfaces and offline PCAP
-file I/O. Live libpcap support is opt-in.
+Nata enables `std` by default. This provides live interfaces through the default
+libpnet backend and offline PCAP file I/O. Live libpcap support is opt-in.
 
 | Feature | Default | Description |
 | --- | --- | --- |
-| `std` | Yes | Live interfaces through libpnet and offline PCAP file I/O |
-| `libpcap` | No | Live capture and injection through libpcap |
+| `std` | Yes | Live interfaces through the default libpnet backend and offline PCAP file I/O |
+| `libpcap` | No | Select libpcap as the live capture and injection backend |
 
 Enable live libpcap support with:
 
@@ -140,20 +170,63 @@ allocator. See the `example_no_std` fixture.
 - UDP (`Udp`)
 - Raw payload data (`Raw`)
 
-`PacketParser::new()` includes bindings for Ethernet to IPv4/IPv6, IP to
+`Parser::new()` includes bindings for Ethernet to IPv4/IPv6, IP to
 ICMPv4/TCP/UDP, and TCP/UDP to raw payload data. Unknown protocols fall back to
-`Raw`. Additional bindings can be registered with `PacketParser::bind_layer`,
+`Raw`. Additional bindings can be registered with `Parser::bind_layer`,
 allowing application protocols to participate in the same parsing pipeline.
+For the common typed case, use `Parser::bind`:
+
+```rust
+let parser = Parser::new()
+    .bind::<Tcp, Http>(|tcp, _rest| tcp.dport == 80);
+let packet = parser.parse::<Ether>(&bytes).unwrap();
+```
+
+`parse` requires the input to be fully consumed. Use `parse_partial` when a
+caller needs the remaining bytes. `bind_layer` remains available for advanced
+bindings where the next layer type is selected dynamically. Return
+`Some(Decoder::of::<Http>())` to select a decoder. Reuse a parser in loops.
+`max_layers` defaults to 64. Set `max_bytes` to cap input size before decoding.
 
 ## I/O integrations
 
 Packet parsing and construction work directly with byte slices and do not
 require a network interface.
 
-See [`examples/read_write_pcap.rs`](examples/read_write_pcap.rs) for portable,
-offline packet I/O. For live packet I/O, see
-[`examples/spoof_http_server.rs`](examples/spoof_http_server.rs), a minimal HTTP
-server built with packet capture and Ethernet/IPv4/TCP/Raw packet injection.
+Use `PcapFile::open` and `try_iter()` to decode packets. For an exact copy,
+read `next_record()?` and use `write_record` with the original global header.
+The [PCAP example](examples/read_write_pcap.rs) preserves the link type,
+timestamp, original length and captured bytes. `PcapFileReader` and
+`PcapFileWriter` also accept streams.
+
+```rust,no_run
+use nata::prelude::*;
+use std::time::Duration;
+
+fn capture() -> Result<(), nata::DataLinkError> {
+    let mut interface = Interface::builder("eth0")
+        .promiscuous(false)
+        .read_timeout(Duration::from_secs(1))
+        .buffer_size(65_536)
+        .snaplen(65_535)
+        .filter(|frame| frame.len() >= 14)
+        .open()?;
+    for packet in interface.try_iter() {
+        println!("{}", packet?);
+    }
+    Ok(())
+}
+```
+
+`Interface::open(name)` uses defaults. The filter sees backend-delivered
+bytes before the user-space snap length limit and Ethernet decoding. The
+timeout applies to individual backend reads. It does not bound a sequence
+of filtered frames. Check backend behavior on your platform.
+
+Use `split()` to borrow both halves or `into_split()` to move them to separate
+threads. `send(packet)` finalizes automatic fields. `send_bytes(&bytes)`
+writes a frame unchanged. Combine custom `PacketRead` and `PacketWrite`
+implementations with `Interface::from_parts`.
 
 ## Development
 

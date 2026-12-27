@@ -1,14 +1,14 @@
 /*!
 (Doc only) Default layer bindings
 
-Documentation only module, listing the default layer bindings for [PacketParser](crate::packet::PacketParser).
+Documentation only module, listing the default layer bindings for [Parser](crate::packet::Parser).
 
 # Layer Bindings
 
 | Layer | Condition | Next Layer
 |-----------|------------------|------------
 | [Ether] | type == Ipv4 | [Ipv4]
-| [Ether] | type == Ipv6 | [Ipv4]
+| [Ether] | type == Ipv6 | [Ipv6]
 | [Ipv4] | protocol == Tcp | [Tcp]
 | [Ipv4] | protocol == Udp | [Udp]
 | [Ipv4] | protocol == Icmp | [Icmp4]
@@ -20,7 +20,7 @@ Documentation only module, listing the default layer bindings for [PacketParser]
 [Ipv6]: crate::layer::ip::Ipv6
 [Udp]: crate::layer::udp::Udp
 [Tcp]: crate::layer::tcp::Tcp
-[Icmp]: crate::layer::icmp::Icmp4
+[Icmp4]: crate::layer::icmp::Icmp4
 */
 use crate::{
     layer::{
@@ -30,37 +30,77 @@ use crate::{
         raw::Raw,
         tcp::Tcp,
         udp::Udp,
-        LayerExt,
+        PacketLayer,
     },
-    packet::PacketParser,
+    packet::{Decoder, Parser},
 };
 
-/// Create a [PacketParser](crate::packet::PacketParser) with a set of bindings using layers
+pub(super) fn ether_type(next: Option<&dyn PacketLayer>) -> Option<EtherType> {
+    let layer = next?.as_any();
+    if layer.is::<Ipv4>() {
+        Some(EtherType::IPv4)
+    } else if layer.is::<Ipv6>() {
+        Some(EtherType::IPv6)
+    } else {
+        None
+    }
+}
+
+pub(super) fn protocol(next: Option<&dyn PacketLayer>, v4: bool) -> Option<IpProtocol> {
+    let layer = next?.as_any();
+    if layer.is::<Udp>() {
+        Some(IpProtocol::UDP)
+    } else if layer.is::<Tcp>() {
+        Some(IpProtocol::TCP)
+    } else if v4 && layer.is::<Icmp4>() {
+        Some(IpProtocol::ICMP)
+    } else {
+        None
+    }
+}
+
+/// Retain the current identifier for opaque payloads and custom layers.
+pub(super) fn infer_protocol(previous: &mut dyn PacketLayer, next: Option<&dyn PacketLayer>) {
+    let previous = previous.as_any_mut();
+    if let Some(ether) = previous.downcast_mut::<Ether>() {
+        ether
+            .ether_type
+            .resolve(ether_type(next).unwrap_or(ether.ether_type.get()));
+    } else if let Some(ip) = previous.downcast_mut::<Ipv4>() {
+        ip.protocol
+            .resolve(protocol(next, true).unwrap_or(ip.protocol.get()));
+    } else if let Some(ip) = previous.downcast_mut::<Ipv6>() {
+        ip.next_header
+            .resolve(protocol(next, false).unwrap_or(ip.next_header.get()));
+    }
+}
+
+/// Create a [Parser](crate::packet::Parser) with a set of bindings using layers
 /// defined in the crate
-pub(crate) fn create_packetparser() -> PacketParser {
-    let mut pb = PacketParser::without_bindings();
+pub(crate) fn create_packetparser() -> Parser {
+    let mut pb = Parser::without_bindings();
 
-    pb.bind_layer(|ether: &Ether, _rest| match ether.ether_type {
-        EtherType::IPv4 => Some(Ipv4::parse_layer),
-        EtherType::IPv6 => Some(Ipv6::parse_layer),
-        _ => Some(Raw::parse_layer),
+    pb.bind_layer(|ether: &Ether, _rest| match ether.ether_type.get() {
+        EtherType::IPv4 => Some(Decoder::of::<Ipv4>()),
+        EtherType::IPv6 => Some(Decoder::of::<Ipv6>()),
+        _ => Some(Decoder::of::<Raw>()),
     });
 
-    pb.bind_layer(|ipv4: &Ipv4, _rest| match ipv4.protocol {
-        IpProtocol::TCP => Some(Tcp::parse_layer),
-        IpProtocol::UDP => Some(Udp::parse_layer),
-        IpProtocol::ICMP => Some(Icmp4::parse_layer),
-        _ => Some(Raw::parse_layer),
+    pb.bind_layer(|ipv4: &Ipv4, _rest| match ipv4.protocol.get() {
+        IpProtocol::TCP => Some(Decoder::of::<Tcp>()),
+        IpProtocol::UDP => Some(Decoder::of::<Udp>()),
+        IpProtocol::ICMP => Some(Decoder::of::<Icmp4>()),
+        _ => Some(Decoder::of::<Raw>()),
     });
 
-    pb.bind_layer(|ipv6: &Ipv6, _rest| match ipv6.next_header {
-        IpProtocol::TCP => Some(Tcp::parse_layer),
-        IpProtocol::UDP => Some(Udp::parse_layer),
-        _ => Some(Raw::parse_layer),
+    pb.bind_layer(|ipv6: &Ipv6, _rest| match ipv6.next_header.get() {
+        IpProtocol::TCP => Some(Decoder::of::<Tcp>()),
+        IpProtocol::UDP => Some(Decoder::of::<Udp>()),
+        _ => Some(Decoder::of::<Raw>()),
     });
 
-    pb.bind_layer(|_tcp: &Tcp, _rest| Some(Raw::parse_layer));
-    pb.bind_layer(|_udp: &Udp, _rest| Some(Raw::parse_layer));
+    pb.bind_layer(|_tcp: &Tcp, _rest| Some(Decoder::of::<Raw>()));
+    pb.bind_layer(|_udp: &Udp, _rest| Some(Decoder::of::<Raw>()));
 
     pb
 }

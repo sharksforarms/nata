@@ -1,11 +1,12 @@
 /*!
   Ipv4
 */
-use crate::layer::{Layer, LayerError, LayerExt, LayerOwned};
+use crate::layer::{LayerError, Layers, PacketLayer};
 
 use super::IpProtocol;
+use crate::layer::Field;
 use alloc::{string::ToString, vec, vec::Vec};
-use core::convert::TryFrom;
+use core::{convert::TryFrom, net::Ipv4Addr};
 use deku::prelude::*;
 
 /// Ipv4 option class
@@ -104,7 +105,7 @@ pub struct Ipv4 {
     pub version: u8,
     /// Internet Header Length
     #[deku(bits = "4")]
-    pub ihl: u8,
+    pub ihl: Field<u8>,
     /// Differentiated Services Code Point
     #[deku(bits = "6")]
     pub dscp: u8,
@@ -112,7 +113,7 @@ pub struct Ipv4 {
     #[deku(bits = "2")]
     pub ecn: u8,
     /// Total Length
-    pub length: u16,
+    pub length: Field<u16>,
     /// Identification
     pub identification: u16,
     /// Flags
@@ -124,28 +125,80 @@ pub struct Ipv4 {
     /// Time To Live
     pub ttl: u8,
     /// Protocol
-    pub protocol: IpProtocol,
+    pub protocol: Field<IpProtocol>,
     /// Header checksum
-    pub checksum: u16,
+    pub checksum: Field<u16>,
     /// Source IP Address
     pub src: u32,
     /// Destination IP Address
     pub dst: u32,
     /// List of ipv4 options
-    #[deku(bytes_read = "ihl.saturating_sub(5) * 4")]
+    #[deku(bytes_read = "ihl.get().saturating_sub(5) * 4")]
     pub options: Vec<Ipv4Option>,
 }
 
 impl Ipv4 {
+    /// Override the checksum field, including with zero.
+    pub fn checksum(mut self, value: u16) -> Self {
+        self.checksum.set(value);
+        self
+    }
+
+    /// Override the length field, including with zero.
+    pub fn length(mut self, value: u16) -> Self {
+        self.length.set(value);
+        self
+    }
+
+    /// Override the ihl field, including with zero.
+    pub fn ihl(mut self, value: u8) -> Self {
+        self.ihl.set(value);
+        self
+    }
+
+    /// Construct an IPv4 header with the supplied addresses and packet-safe
+    /// defaults for crafting.
+    pub fn new(src: Ipv4Addr, dst: Ipv4Addr) -> Self {
+        Self {
+            src: u32::from(src),
+            dst: u32::from(dst),
+            ttl: 64,
+            ..Self::default()
+        }
+    }
+
+    /// Return the source address as an [`Ipv4Addr`].
+    pub fn src_addr(&self) -> Ipv4Addr {
+        Ipv4Addr::from(self.src)
+    }
+
+    /// Return the destination address as an [`Ipv4Addr`].
+    pub fn dst_addr(&self) -> Ipv4Addr {
+        Ipv4Addr::from(self.dst)
+    }
+
+    /// Set the time-to-live field.
+    pub fn ttl(mut self, ttl: u8) -> Self {
+        self.ttl = ttl;
+        self
+    }
+
+    /// Set the payload protocol field.
+    pub fn protocol(mut self, protocol: IpProtocol) -> Self {
+        self.protocol.set(protocol);
+        self
+    }
+
     /// Update the checksum field
     pub fn update_checksum(&mut self) -> Result<(), LayerError> {
-        let mut ipv4 = LayerExt::to_bytes(self)?;
+        let mut ipv4 = PacketLayer::to_bytes(self)?;
 
         // Bytes 10, 11 are the checksum. Clear them and re-calculate.
         ipv4[10] = 0x00;
         ipv4[11] = 0x00;
 
-        self.checksum = super::checksum(&ipv4);
+        self.checksum.reset();
+        self.checksum.resolve(super::checksum(&ipv4));
 
         Ok(())
     }
@@ -155,16 +208,16 @@ impl Default for Ipv4 {
     fn default() -> Self {
         Ipv4 {
             version: 4,
-            ihl: 5,
+            ihl: Field::auto(5),
             ecn: 0,
             dscp: 0,
-            length: 0,
+            length: Field::auto(0),
             identification: 0,
             flags: 0,
             offset: 0,
             ttl: 0,
-            protocol: IpProtocol::default(),
-            checksum: 0x0000,
+            protocol: Field::auto(IpProtocol::default()),
+            checksum: Field::auto(0x0000),
             src: 0x7F000001,
             dst: 0x7F000001,
             options: vec![],
@@ -172,23 +225,42 @@ impl Default for Ipv4 {
     }
 }
 
-impl Layer for Ipv4 {}
-impl LayerExt for Ipv4 {
-    fn finalize(&mut self, _prev: &[LayerOwned], next: &[LayerOwned]) -> Result<(), LayerError> {
-        self.length = u16::try_from(
-            self.length()?
-                .checked_add(crate::layer::utils::length_of_layers(next)?)
-                .ok_or_else(|| {
-                    LayerError::Finalize(
-                        "Overflow occured when calculating ipv4 length".to_string(),
-                    )
-                })?,
-        )
-        .map_err(|_e| LayerError::Finalize("Could not convert layer length to u16".to_string()))?;
+impl PacketLayer for Ipv4 {
+    automatic_fields!(protocol, ihl, length, checksum);
+    fn finalize(&mut self, _prev: Layers<'_>, next: Layers<'_>) -> Result<(), LayerError> {
+        let header_len = self.encoded_len()?;
+        let words = header_len.div_ceil(4);
+        if words > 15 {
+            return Err(LayerError::Finalize(
+                "IPv4 header exceeds 60 bytes".to_string(),
+            ));
+        }
+        for _ in header_len..words * 4 {
+            self.options.push(Ipv4Option {
+                copied: 0,
+                class: Ipv4OptionClass::Control,
+                option: Ipv4OptionType::EOOL,
+            });
+        }
+        self.ihl.resolve(words as u8);
+        self.length.resolve(
+            u16::try_from(
+                (words * 4)
+                    .checked_add(next.encoded_len()?)
+                    .ok_or_else(|| {
+                        LayerError::Finalize(
+                            "Overflow occured when calculating ipv4 length".to_string(),
+                        )
+                    })?,
+            )
+            .map_err(|_e| {
+                LayerError::Finalize("Could not convert layer length to u16".to_string())
+            })?,
+        );
 
-        // TODO: Update IHL
-
-        self.update_checksum()?;
+        if self.checksum.is_auto() {
+            self.update_checksum()?;
+        }
 
         Ok(())
     }
@@ -210,7 +282,8 @@ impl LayerExt for Ipv4 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::layer::{Layer, LayerError, LayerExt};
+    use crate::layer::LayerOwned;
+    use crate::layer::{LayerError, PacketLayer};
     use alloc::boxed::Box;
     use hexlit::hex;
     use rstest::*;
@@ -225,16 +298,15 @@ mod tests {
                 fn new() -> Self {
                     Self {}
                 }
-                fn boxed() -> Box<dyn LayerExt> {
+                fn boxed() -> Box<dyn PacketLayer> {
                     Box::new(Self {})
                 }
             }
-            impl Layer for $name {}
-            impl LayerExt for $name {
+            impl PacketLayer for $name {
                 fn finalize(
                     &mut self,
-                    _prev: &[LayerOwned],
-                    _next: &[LayerOwned],
+                    _prev: Layers<'_>,
+                    _next: Layers<'_>,
                 ) -> Result<(), LayerError> {
                     unimplemented!()
                 }
@@ -261,16 +333,16 @@ mod tests {
             &hex!("4500004b0f490000801163a591fea0ed91fd02cb"),
             Ipv4 {
                 version: 4,
-                ihl: 5,
+                ihl: Field::captured(5),
                 ecn: 0,
                 dscp: 0,
-                length: 75,
+                length: Field::captured(75),
                 identification: 0x0f49,
                 flags: 0,
                 offset: 0,
                 ttl: 128,
-                protocol: IpProtocol::UDP,
-                checksum: 0x63a5,
+                protocol: Field::captured(IpProtocol::UDP),
+                checksum: Field::captured(0x63a5),
                 src: 0x91FEA0ED,
                 dst: 0x91FD02CB,
                 options: vec![],
@@ -281,16 +353,16 @@ mod tests {
             &hex!("4f00007c000040004001fd307f0000017f00000186280000000101220001ae0000000000000000000000000000000000000000000000000000000001"),
             Ipv4 {
                 version: 4,
-                ihl: 15,
+                ihl: Field::captured(15),
                 ecn: 0,
                 dscp: 0,
-                length: 124,
+                length: Field::captured(124),
                 identification: 0,
                 flags: 2,
                 offset: 0,
                 ttl: 64,
-                protocol: IpProtocol::ICMP,
-                checksum: 0xfd30,
+                protocol: Field::captured(IpProtocol::ICMP),
+                checksum: Field::captured(0xfd30),
                 src: 0x7F000001,
                 dst: 0x7F000001,
                 options: vec![
@@ -307,7 +379,7 @@ mod tests {
         let ret_read = Ipv4::try_from(input).unwrap();
         assert_eq!(expected, ret_read);
 
-        let ret_write = LayerExt::to_bytes(&ret_read).unwrap();
+        let ret_write = PacketLayer::to_bytes(&ret_read).unwrap();
         assert_eq!(input.to_vec(), ret_write);
     }
 
@@ -316,16 +388,16 @@ mod tests {
         assert_eq!(
             Ipv4 {
                 version: 4,
-                ihl: 5,
+                ihl: Field::auto(5),
                 ecn: 0,
                 dscp: 0,
-                length: 0,
+                length: Field::auto(0),
                 identification: 0,
                 flags: 0,
                 offset: 0,
                 ttl: 0,
-                protocol: IpProtocol::TCP,
-                checksum: 0x0000,
+                protocol: Field::auto(IpProtocol::TCP),
+                checksum: Field::auto(0x0000),
                 src: 0x7F000001,
                 dst: 0x7F000001,
                 options: vec![],
@@ -344,7 +416,7 @@ mod tests {
         // Update the checksum
         ipv4.update_checksum().unwrap();
 
-        assert_eq!(expected_checksum, ipv4.checksum);
+        assert_eq!(expected_checksum, ipv4.checksum.get());
     }
 
     #[test]
@@ -354,10 +426,10 @@ mod tests {
         let mut ipv4 =
             Ipv4::try_from(hex!("450002070f4540008006 AABB 91fea0ed41d0e4df").as_ref()).unwrap();
 
-        // Finalize should update the checksum
-        ipv4.finalize(&[], &[]).unwrap();
+        ipv4.enable_auto_fields();
+        ipv4.finalize(Layers(&[]), Layers(&[])).unwrap();
 
-        assert_eq!(expected_checksum, ipv4.checksum);
+        assert_eq!(expected_checksum, ipv4.checksum.get());
     }
 
     #[rstest(expected_length, layers,
@@ -370,25 +442,26 @@ mod tests {
         let mut ipv4 = Ipv4::default();
 
         // Finalize should update the length
-        ipv4.finalize(&[], layers).unwrap();
-        assert_ne!(0, ipv4.length);
+        ipv4.finalize(Layers(&[]), Layers(layers)).unwrap();
+        assert_ne!(0, ipv4.length.get());
 
-        assert_eq!(expected_length, ipv4.length);
+        assert_eq!(expected_length, ipv4.length.get());
     }
 
     #[test]
     fn test_ipv4_finalize() {
         let mut ipv4 = Ipv4::default();
-        assert_eq!(0, ipv4.checksum);
-        assert_eq!(0, ipv4.length);
+        assert_eq!(0, ipv4.checksum.get());
+        assert_eq!(0, ipv4.length.get());
 
-        ipv4.finalize(&[Layer100::boxed()], &[Layer100::boxed()])
+        ipv4.finalize(Layers(&[Layer100::boxed()]), Layers(&[Layer100::boxed()]))
             .unwrap();
 
         // Only these fields should change during a finalize
         let expected_ipv4 = Ipv4 {
-            checksum: 0xBC7E,
-            length: 120,
+            ihl: Field::computed(5),
+            checksum: Field::computed(0xBC7E),
+            length: Field::computed(120),
             ..Default::default()
         };
         assert_eq!(expected_ipv4, ipv4);

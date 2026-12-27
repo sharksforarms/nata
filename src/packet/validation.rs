@@ -1,0 +1,148 @@
+use super::*;
+use crate::layer::ip;
+
+/// Verification result for one stored checksum.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChecksumStatus {
+    /// The checksum matches the encoded data.
+    Valid,
+    /// The checksum does not match.
+    Invalid,
+    /// An IPv4 UDP checksum was omitted.
+    Absent,
+    /// Missing IP context, fragmentation or incomplete data prevents verification.
+    Unverifiable,
+}
+
+/// A checksum result indexed in packet order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Checksum {
+    /// Index of the layer carrying the checksum.
+    pub index: usize,
+    /// Verification outcome.
+    pub status: ChecksumStatus,
+}
+
+impl Packet {
+    /// Check built-in protocol identifiers, versions, offsets and lengths without repair.
+    pub fn validate(&self) -> Result<(), PacketError> {
+        let mut remaining = self.encoded_len()?;
+        for (index, layer) in self.iter().enumerate() {
+            let len = layer.encoded_len()?;
+            let invalid = |field| PacketError::InvalidField { index, field };
+            let next = self.layers.get(index + 1).map(|l| l.as_ref());
+            let any = layer.as_any();
+            if let Some(ip) = any.downcast_ref::<Ipv4>() {
+                if ip.version != 4 {
+                    return Err(invalid("version"));
+                }
+                if usize::from(ip.ihl.get()) * 4 != len {
+                    return Err(invalid("ihl"));
+                }
+                if usize::from(ip.length.get()) != remaining {
+                    return Err(invalid("length"));
+                }
+                if bindings::protocol(next, true).is_some_and(|v| v != ip.protocol.get()) {
+                    return Err(invalid("protocol"));
+                }
+            } else if let Some(ip) = any.downcast_ref::<Ipv6>() {
+                if ip.version != 6 {
+                    return Err(invalid("version"));
+                }
+                if usize::from(ip.length.get()) != remaining - len {
+                    return Err(invalid("length"));
+                }
+                if bindings::protocol(next, false).is_some_and(|v| v != ip.next_header.get()) {
+                    return Err(invalid("next_header"));
+                }
+            } else if let Some(udp) = any.downcast_ref::<Udp>() {
+                if usize::from(udp.length.get()) != remaining {
+                    return Err(invalid("length"));
+                }
+            } else if let Some(tcp) = any.downcast_ref::<Tcp>() {
+                if usize::from(tcp.offset.get()) * 4 != len {
+                    return Err(invalid("offset"));
+                }
+            } else if let Some(ether) = any.downcast_ref::<Ether>() {
+                if bindings::ether_type(next).is_some_and(|v| v != ether.ether_type.get()) {
+                    return Err(invalid("ether_type"));
+                }
+            }
+            remaining -= len;
+        }
+        Ok(())
+    }
+
+    /// Verify stored checksums over the original fields. Never finalize or repair a layer.
+    pub fn verify_checksums(&self) -> Result<Vec<Checksum>, PacketError> {
+        self.iter().try_for_each(Self::check_ready)?;
+        let mut results = Vec::new();
+        for (index, layer) in self.iter().enumerate() {
+            let any = layer.as_any();
+            let status = if any.is::<Ipv4>() {
+                check(&layer.to_bytes()?)
+            } else if any.is::<Tcp>() || any.is::<Udp>() || any.is::<Icmp4>() {
+                self.transport_status(index)?
+            } else {
+                continue;
+            };
+            results.push(Checksum { index, status });
+        }
+        Ok(results)
+    }
+
+    fn transport_status(&self, index: usize) -> Result<ChecksumStatus, PacketError> {
+        use ChecksumStatus::*;
+        let prev = self.layers[..index].last().map(|l| l.as_any());
+        let layer = self.layers[index].as_any();
+        let data = crate::layer::utils::layers_to_bytes(&self.layers[index..])?;
+        let mut bytes = Vec::new();
+        let udp = layer.downcast_ref::<Udp>();
+        let protocol = if udp.is_some() { 17 } else { 6 };
+        if let Some(ip) = prev.and_then(|p| p.downcast_ref::<Ipv4>()) {
+            if ip.offset != 0
+                || ip.flags & 1 != 0
+                || usize::from(ip.length.get()) != data.len() + usize::from(ip.ihl.get()) * 4
+            {
+                return Ok(Unverifiable);
+            }
+            if layer.is::<Icmp4>() {
+                return Ok(check(&data));
+            }
+            if udp.is_some_and(|u| u.checksum.get() == 0) {
+                return Ok(Absent);
+            }
+            bytes.extend(ip.src.to_be_bytes());
+            bytes.extend(ip.dst.to_be_bytes());
+            bytes.extend([0, protocol]);
+            bytes.extend((data.len() as u16).to_be_bytes());
+        } else if let Some(ip) = prev.and_then(|p| p.downcast_ref::<Ipv6>()) {
+            if usize::from(ip.length.get()) != data.len() || layer.is::<Icmp4>() {
+                return Ok(Unverifiable);
+            }
+            if udp.is_some_and(|u| u.checksum.get() == 0) {
+                return Ok(Invalid);
+            }
+            bytes.extend(ip.src.to_be_bytes());
+            bytes.extend(ip.dst.to_be_bytes());
+            bytes.extend((data.len() as u32).to_be_bytes());
+            bytes.extend([0, 0, 0, protocol]);
+        } else if layer.is::<Icmp4>() {
+            return Ok(check(&data));
+        } else {
+            return Ok(Unverifiable);
+        }
+        if udp.is_some_and(|u| usize::from(u.length.get()) != data.len()) {
+            return Ok(Unverifiable);
+        }
+        bytes.extend(data);
+        Ok(check(&bytes))
+    }
+}
+fn check(bytes: &[u8]) -> ChecksumStatus {
+    if ip::checksum(bytes) == 0 {
+        ChecksumStatus::Valid
+    } else {
+        ChecksumStatus::Invalid
+    }
+}

@@ -3,526 +3,340 @@ Read and Write packets over an interface
 
 # Interface Types
 
-Some interface types are enabled via crate features.
-
-| Type | Feature | Description
-|-----------|------------------|------------
-| [Pnet] | default | Use [libpnet] cross-platform abstraction over a network interface
-| [Pcap] | libpcap | Use libpcap for I/O on a network interface
-
-[Pnet]: crate::datalink::pnet::Pnet
-[Pcap]: crate::datalink::pcap::Pcap
-[libpnet]: https://github.com/libpnet/libpnet
+[`Interface`] is the backend-neutral API for opening a live network interface.
+The selected capture backend is configured through crate features; applications
+do not need to name it. Use [`pcapfile::PcapFile`] when the resource is an
+offline PCAP file.
 
 # Example
 
-```rust,ignore
-let interface = Interface::init::<Pnet>("lo").unwrap();
+The fallible iterator preserves capture and parse errors:
 
-let (mut rx, mut tx) = int.into_split();
+```rust,no_run
+use nata::datalink::{Interface, PacketRead};
 
-for (_i, pkt) in (&mut rx).enumerate() {
-println!("Packet: {:?}", pkt);
+let interface = Interface::open("lo").unwrap();
+let (mut reader, _writer) = interface.into_split();
+
+for packet in reader.try_iter() {
+    println!("Packet: {:?}", packet.unwrap());
 }
 ```
-*/
 
-#[cfg(feature = "libpcap")]
-pub mod pcap;
+Combine custom readers and writers with [`Interface::from_parts`].
+*/
 
 #[cfg(feature = "std")]
 pub mod pcapfile;
 
-#[cfg(feature = "pnet")]
-pub mod pnet;
+mod pnet;
 
 pub mod error;
 
 use crate::datalink::error::DataLinkError;
 use crate::layer::ether::MacAddress;
-use crate::packet::{Packet, PacketParser};
+use crate::packet::{Packet, Parser};
+use alloc::boxed::Box;
 
-/// A generic Packet interface used to Read and Write packets
-pub struct Interface<R: PacketRead, W: PacketWrite> {
-    reader: R,
-    writer: W,
-    metadata: InterfaceMetadata,
+use std::time::Duration;
+type FrameFilter = Box<dyn Fn(&[u8]) -> bool + Send + Sync>;
+
+/// Configuration for opening a live capture.
+#[must_use]
+pub struct InterfaceBuilder {
+    name: String,
+    parser: Parser,
+    timeout: Option<Duration>,
+    buffer: Option<usize>,
+    promiscuous: bool,
+    snaplen: usize,
+    filter: Option<FrameFilter>,
 }
 
-#[derive(Default, Clone)]
-struct InterfaceMetadata {
-    mac_address: Option<MacAddress>,
+impl InterfaceBuilder {
+    /// Choose the parser used for accepted frames.
+    pub fn parser(mut self, parser: Parser) -> Self {
+        self.parser = parser;
+        self
+    }
+    /// Request a backend read timeout. This is per read, not a deadline for a filtered stream.
+    pub fn read_timeout(mut self, timeout: Duration) -> Self {
+        self.timeout = Some(timeout);
+        self
+    }
+    /// Configure the backend receive buffer in bytes.
+    pub fn buffer_size(mut self, bytes: usize) -> Self {
+        self.buffer = Some(bytes);
+        self
+    }
+    /// Request promiscuous mode (enabled by default).
+    pub fn promiscuous(mut self, enabled: bool) -> Self {
+        self.promiscuous = enabled;
+        self
+    }
+    /// Limit the bytes passed to the parser after filtering in user space.
+    /// A truncated header can produce a decode error.
+    pub fn snaplen(mut self, bytes: usize) -> Self {
+        self.snaplen = bytes;
+        self
+    }
+    /// Select frames in user space before truncation or decoding.
+    pub fn filter(mut self, accept: impl Fn(&[u8]) -> bool + Send + Sync + 'static) -> Self {
+        self.filter = Some(Box::new(accept));
+        self
+    }
+    /// Open the configured capture device.
+    pub fn open(self) -> Result<Interface, DataLinkError> {
+        pnet::open(self)
+    }
 }
 
-impl<R: PacketRead, W: PacketWrite> Interface<R, W> {
-    /// Initialize read/write interface
-    pub fn init<T: PacketInterface<Reader = R, Writer = W>>(
-        name: &str,
-    ) -> Result<Interface<T::Reader, T::Writer>, DataLinkError>
-    where
-        Self: Sized,
-    {
-        T::init(name)
+/// A live interface or a pair of custom packet streams.
+pub struct Interface {
+    reader: InterfaceReader,
+    writer: InterfaceWriter,
+}
+
+/// Receive half of an interface.
+pub struct InterfaceReader {
+    reader: Box<dyn PacketRead>,
+    mac: Option<MacAddress>,
+}
+/// Send half of an interface.
+pub struct InterfaceWriter {
+    writer: Box<dyn PacketWrite>,
+    mac: Option<MacAddress>,
+}
+
+impl Interface {
+    /// Configure a live capture before opening it.
+    pub fn builder(name: impl AsRef<str>) -> InterfaceBuilder {
+        InterfaceBuilder {
+            name: name.as_ref().to_owned(),
+            parser: Parser::new(),
+            timeout: None,
+            buffer: None,
+            promiscuous: true,
+            snaplen: usize::MAX,
+            filter: None,
+        }
+    }
+    /// Open a live interface with default settings.
+    pub fn open(name: impl AsRef<str>) -> Result<Self, DataLinkError> {
+        Self::builder(name).open()
     }
 
-    /// Initialize read/write interface with a custom parser
-    pub fn init_with_parser<T: PacketInterface>(
-        name: &str,
-        packet_parser: PacketParser,
-    ) -> Result<Interface<T::Reader, T::Writer>, DataLinkError>
-    where
-        Self: Sized,
-    {
-        T::init_with_parser(name, packet_parser)
+    /// Assemble an interface from custom streams.
+    pub fn from_parts(
+        reader: impl PacketRead + 'static,
+        writer: impl PacketWrite + 'static,
+        mac: Option<MacAddress>,
+    ) -> Self {
+        Self {
+            reader: InterfaceReader {
+                reader: Box::new(reader),
+                mac: mac.clone(),
+            },
+            writer: InterfaceWriter {
+                writer: Box::new(writer),
+                mac,
+            },
+        }
     }
-
-    /// Split interface into referenced read and write interfaces
-    pub fn split(&mut self) -> (InterfaceReaderRef<'_, R>, InterfaceWriterRef<'_, W>) {
-        (
-            InterfaceReaderRef {
-                reader: &mut self.reader,
-                metadata: &self.metadata,
-            },
-            InterfaceWriterRef {
-                writer: &mut self.writer,
-                metadata: &self.metadata,
-            },
-        )
+    /// Receive one packet.
+    pub fn recv(&mut self) -> Result<Packet, DataLinkError> {
+        self.reader.read()
     }
-
-    /// Split interface into owned read and write interfaces
-    pub fn into_split(self) -> (InterfaceReader<R>, InterfaceWriter<W>) {
-        (
-            InterfaceReader {
-                reader: self.reader,
-                metadata: self.metadata.clone(),
-            },
-            InterfaceWriter {
-                writer: self.writer,
-                metadata: self.metadata,
-            },
-        )
+    /// Send one packet, resolving automatic fields.
+    pub fn send(&mut self, packet: Packet) -> Result<(), DataLinkError> {
+        self.writer.send(packet)
     }
-
-    /// Get the mac address of the interface
+    /// Borrow both halves independently.
+    pub fn split(&mut self) -> (&mut InterfaceReader, &mut InterfaceWriter) {
+        (&mut self.reader, &mut self.writer)
+    }
+    /// Move the receive and send halves out of the interface.
+    pub fn into_split(self) -> (InterfaceReader, InterfaceWriter) {
+        (self.reader, self.writer)
+    }
+    /// Interface hardware address, if available.
     pub fn mac_address(&self) -> Option<&MacAddress> {
-        self.metadata.mac_address.as_ref()
+        self.reader.mac_address()
     }
 }
 
-impl<R: PacketRead, W: PacketWrite> PacketWrite for Interface<R, W> {
-    fn write(&mut self, packet: Packet) -> Result<(), DataLinkError> {
-        self.writer.write(packet)
+impl InterfaceReader {
+    /// Interface hardware address, if available.
+    pub fn mac_address(&self) -> Option<&MacAddress> {
+        self.mac.as_ref()
+    }
+}
+impl InterfaceWriter {
+    /// Interface hardware address, if available.
+    pub fn mac_address(&self) -> Option<&MacAddress> {
+        self.mac.as_ref()
     }
 }
 
-impl<R: PacketRead, W: PacketWrite> PacketRead for Interface<R, W> {
+impl PacketRead for InterfaceReader {
     fn read(&mut self) -> Result<Packet, DataLinkError> {
         self.reader.read()
     }
 }
-
-/// Read + Write packet interface
-pub trait PacketInterface {
-    /// Packet reader
-    type Reader: PacketRead;
-    /// Packet writer
-    type Writer: PacketWrite;
-
-    /// Initialization of an interface
-    ///
-    /// `name` could be a network interface, device id, pcap filename, etc.
-    fn init(name: &str) -> Result<Interface<Self::Reader, Self::Writer>, DataLinkError>
-    where
-        Self: Sized;
-
-    /// Initialization of an interface with a packet parser
-    ///
-    /// `name` could be a network interface, device id, pcap filename, etc.
-    fn init_with_parser(
-        name: &str,
-        packet_parser: PacketParser,
-    ) -> Result<Interface<Self::Reader, Self::Writer>, DataLinkError>
-    where
-        Self: Sized;
+impl PacketWrite for InterfaceWriter {
+    fn send_bytes(&mut self, bytes: &[u8]) -> Result<(), DataLinkError> {
+        self.writer.send_bytes(bytes)
+    }
 }
-
-/// Read-only packet interface
-pub trait PacketInterfaceRead {
-    /// Packet reader
-    type Reader: PacketRead;
-
-    /// Initialization of an interface
-    ///
-    /// `name` could be a network interface, device id, pcap filename, etc.
-    fn init(name: &str) -> Result<InterfaceReader<Self::Reader>, DataLinkError>
-    where
-        Self: Sized;
-
-    /// Initialization of an interface with a packet parser
-    ///
-    /// `name` could be a network interface, device id, pcap filename, etc.
-    fn init_with_parser(
-        name: &str,
-        packet_parser: PacketParser,
-    ) -> Result<InterfaceReader<Self::Reader>, DataLinkError>
-    where
-        Self: Sized;
+impl PacketRead for Interface {
+    fn read(&mut self) -> Result<Packet, DataLinkError> {
+        self.recv()
+    }
 }
-
-/// Write-only packet interface
-pub trait PacketInterfaceWrite {
-    /// Packet writer
-    type Writer: PacketWrite;
-
-    /// Initialization of an interface
-    ///
-    /// `name` could be a network interface, device id, pcap filename, etc.
-    fn init(name: &str) -> Result<InterfaceWriter<Self::Writer>, DataLinkError>
-    where
-        Self: Sized;
+impl PacketWrite for Interface {
+    fn send_bytes(&mut self, bytes: &[u8]) -> Result<(), DataLinkError> {
+        self.writer.send_bytes(bytes)
+    }
 }
 
 /// Packet read on an interface
-pub trait PacketRead {
-    /// Read packet
+pub trait PacketRead: Send {
+    /// Read one packet.
+    ///
+    /// Implementations use [`DataLinkError::Eof`] to signal a normal end of a
+    /// finite source such as a PCAP file.
     fn read(&mut self) -> Result<Packet, DataLinkError>;
+
+    /// Read the next packet, treating end-of-file as a normal end of stream.
+    fn next_packet(&mut self) -> Result<Option<Packet>, DataLinkError> {
+        match self.read() {
+            Ok(packet) => Ok(Some(packet)),
+            Err(DataLinkError::Eof) => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Iterate over packets while preserving read and parse errors.
+    fn try_iter(&mut self) -> impl Iterator<Item = Result<Packet, DataLinkError>> + '_
+    where
+        Self: Sized,
+    {
+        PacketTryIter { reader: self }
+    }
+}
+
+impl<T: PacketRead + ?Sized> PacketRead for Box<T> {
+    fn read(&mut self) -> Result<Packet, DataLinkError> {
+        (**self).read()
+    }
+}
+
+/// A fallible packet iterator backed by a [`PacketRead`] implementation.
+struct PacketTryIter<'a, R: PacketRead + ?Sized> {
+    reader: &'a mut R,
+}
+
+impl<R: PacketRead + ?Sized> Iterator for PacketTryIter<'_, R> {
+    type Item = Result<Packet, DataLinkError>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        match self.reader.next_packet() {
+            Ok(Some(packet)) => Some(Ok(packet)),
+            Ok(None) => None,
+            Err(error) => Some(Err(error)),
+        }
+    }
 }
 
 /// Packet write on an interface
-pub trait PacketWrite {
-    /// Write packet
-    fn write(&mut self, packet: Packet) -> Result<(), DataLinkError>;
-}
-
-/// Unimplemented packet writer
-pub struct UnimplementedWriter;
-impl PacketWrite for UnimplementedWriter {
-    fn write(&mut self, _packet: Packet) -> Result<(), DataLinkError> {
-        unimplemented!()
-    }
-}
-/// Unimplemented packet reader
-pub struct UnimplementedReader;
-impl PacketRead for UnimplementedReader {
-    fn read(&mut self) -> Result<Packet, DataLinkError> {
-        unimplemented!()
-    }
-}
-
-/// Reference to read-only interface
-pub struct InterfaceReaderRef<'a, T>
-where
-    T: PacketRead,
-{
-    reader: &'a mut T,
-    metadata: &'a InterfaceMetadata,
-}
-
-impl<'a, T> InterfaceReaderRef<'a, T>
-where
-    T: PacketRead,
-{
-    /// Get the mac address of the interface
-    pub fn mac_address(&self) -> Option<&MacAddress> {
-        self.metadata.mac_address.as_ref()
-    }
-}
-
-/// Reference to write-only interface
-pub struct InterfaceWriterRef<'a, T>
-where
-    T: PacketWrite,
-{
-    writer: &'a mut T,
-    metadata: &'a InterfaceMetadata,
-}
-
-impl<'a, T> InterfaceWriterRef<'a, T>
-where
-    T: PacketWrite,
-{
-    /// Get the mac address of the interface
-    pub fn mac_address(&self) -> Option<&MacAddress> {
-        self.metadata.mac_address.as_ref()
-    }
-}
-
-/// Read-only interface
-pub struct InterfaceReader<R>
-where
-    R: PacketRead,
-{
-    reader: R,
-    metadata: InterfaceMetadata,
-}
-
-impl<R> InterfaceReader<R>
-where
-    R: PacketRead,
-{
-    /// Initialize read-only interface
-    pub fn init<T: PacketInterfaceRead<Reader = R>>(
-        name: &str,
-    ) -> Result<InterfaceReader<T::Reader>, DataLinkError>
-    where
-        Self: Sized,
-    {
-        T::init(name)
+pub trait PacketWrite: Send {
+    /// Resolve automatic fields and send a packet.
+    fn send(&mut self, packet: Packet) -> Result<(), DataLinkError> {
+        self.send_bytes(&packet.finalize_into_bytes()?)
     }
 
-    /// Initialize read-only interface with custom parser
-    pub fn init_with_parser<T: PacketInterfaceRead<Reader = R>>(
-        name: &str,
-        packet_parser: PacketParser,
-    ) -> Result<InterfaceReader<T::Reader>, DataLinkError>
-    where
-        Self: Sized,
-    {
-        T::init_with_parser(name, packet_parser)
-    }
-
-    /// Get the mac address of the interface
-    pub fn mac_address(&self) -> Option<&MacAddress> {
-        self.metadata.mac_address.as_ref()
-    }
+    /// Send the supplied frame unchanged.
+    fn send_bytes(&mut self, bytes: &[u8]) -> Result<(), DataLinkError>;
 }
 
-/// Write-only interface
-pub struct InterfaceWriter<W>
-where
-    W: PacketWrite,
-{
-    writer: W,
-    metadata: InterfaceMetadata,
-}
-
-impl<W> InterfaceWriter<W>
-where
-    W: PacketWrite,
-{
-    /// Initialize write-only interface
-    pub fn init<T: PacketInterfaceWrite<Writer = W>>(
-        name: &str,
-    ) -> Result<InterfaceWriter<T::Writer>, DataLinkError>
-    where
-        Self: Sized,
-    {
-        T::init(name)
-    }
-
-    /// Get the mac address of the interface
-    pub fn mac_address(&self) -> Option<&MacAddress> {
-        self.metadata.mac_address.as_ref()
-    }
-}
-
-impl<'a, T: PacketRead> PacketRead for InterfaceReaderRef<'a, T> {
-    fn read(&mut self) -> Result<Packet, DataLinkError> {
-        self.reader.read()
-    }
-}
-
-impl<T: PacketRead> PacketRead for InterfaceReader<T> {
-    fn read(&mut self) -> Result<Packet, DataLinkError> {
-        self.reader.read()
-    }
-}
-
-impl<'a, T: PacketWrite> PacketWrite for InterfaceWriterRef<'a, T> {
-    fn write(&mut self, packet: Packet) -> Result<(), DataLinkError> {
-        self.writer.write(packet)
-    }
-}
-
-impl<T: PacketWrite> PacketWrite for InterfaceWriter<T> {
-    fn write(&mut self, packet: Packet) -> Result<(), DataLinkError> {
-        self.writer.write(packet)
-    }
-}
-
-impl<R: PacketRead, W: PacketWrite> Iterator for Interface<R, W> {
-    type Item = Packet;
-
-    fn next(&mut self) -> Option<Self::Item> {
-        self.reader.read().ok()
-    }
-}
-
-impl<T: PacketRead> Iterator for InterfaceReaderRef<'_, T> {
-    type Item = Packet;
-
-    fn next(&mut self) -> Option<Self::Item> {
-        self.reader.read().ok()
-    }
-}
-
-impl<T: PacketRead> Iterator for InterfaceReader<T> {
-    type Item = Packet;
-
-    fn next(&mut self) -> Option<Self::Item> {
-        self.reader.read().ok()
+impl<T: PacketWrite + ?Sized> PacketWrite for Box<T> {
+    fn send_bytes(&mut self, bytes: &[u8]) -> Result<(), DataLinkError> {
+        (**self).send_bytes(bytes)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[allow(dead_code)]
-    struct DummyInterface {
-        reader: DummyReader,
-        writer: DummyWriter,
-    }
-
-    #[derive(Default)]
-    #[allow(dead_code)]
-    struct DummyReader {
-        packet_parser: PacketParser,
-    }
-
-    #[derive(Debug, Default)]
-    struct DummyWriter {
-        write_count: usize,
-    }
-
-    impl PacketInterface for DummyInterface {
-        type Reader = DummyReader;
-        type Writer = DummyWriter;
-
-        fn init(name: &str) -> Result<Interface<Self::Reader, Self::Writer>, DataLinkError>
-        where
-            Self: Sized,
-        {
-            <Self as PacketInterface>::init_with_parser(name, PacketParser::new())
-        }
-
-        fn init_with_parser(
-            _name: &str,
-            packet_parser: PacketParser,
-        ) -> Result<Interface<Self::Reader, Self::Writer>, DataLinkError>
-        where
-            Self: Sized,
-        {
-            Ok(Interface {
-                reader: DummyReader { packet_parser },
-                writer: DummyWriter { write_count: 0 },
-                metadata: InterfaceMetadata { mac_address: None },
-            })
-        }
-    }
-
-    impl PacketInterfaceRead for DummyInterface {
-        type Reader = DummyReader;
-
-        fn init(name: &str) -> Result<InterfaceReader<Self::Reader>, DataLinkError>
-        where
-            Self: Sized,
-        {
-            <Self as PacketInterfaceRead>::init_with_parser(name, PacketParser::new())
-        }
-
-        fn init_with_parser(
-            name: &str,
-            packet_parser: PacketParser,
-        ) -> Result<InterfaceReader<Self::Reader>, DataLinkError>
-        where
-            Self: Sized,
-        {
-            let (reader, _writer) =
-                <DummyInterface as PacketInterface>::init_with_parser(name, packet_parser)?
-                    .into_split();
-            Ok(reader)
-        }
-    }
-
-    impl PacketInterfaceWrite for DummyInterface {
-        type Writer = DummyWriter;
-
-        fn init(name: &str) -> Result<InterfaceWriter<Self::Writer>, DataLinkError>
-        where
-            Self: Sized,
-        {
-            let (_reader, writer) = <DummyInterface as PacketInterface>::init(name)?.into_split();
-            Ok(writer)
-        }
-    }
-
-    impl PacketRead for DummyReader {
-        fn read(&mut self) -> Result<Packet, DataLinkError> {
-            Ok(Packet::new())
-        }
-    }
-
-    impl PacketWrite for DummyWriter {
-        fn write(&mut self, _packet: Packet) -> Result<(), DataLinkError> {
-            self.write_count += 1;
+    struct Sink(std::sync::mpsc::Sender<Vec<u8>>);
+    impl PacketWrite for Sink {
+        fn send_bytes(&mut self, data: &[u8]) -> Result<(), DataLinkError> {
+            self.0.send(data.to_vec()).unwrap();
             Ok(())
         }
     }
 
     #[test]
-    fn test_interface_default() {
-        let mut interface = Interface::init::<DummyInterface>("test").unwrap();
-        let pkt = interface.read().unwrap();
-        interface.write(pkt).unwrap();
-
-        assert_eq!(1, interface.writer.write_count);
-    }
-
-    #[test]
-    fn test_interface_reader() {
-        let mut interface = InterfaceReader::init::<DummyInterface>("test").unwrap();
-        let _pkt = interface.read().unwrap();
-    }
-
-    #[test]
-    fn test_interface_writer() {
-        let mut interface = InterfaceWriter::init::<DummyInterface>("test").unwrap();
-        let pkt = Packet::new();
-        interface.write(pkt).unwrap();
-
-        assert_eq!(1, interface.writer.write_count);
-    }
-
-    #[test]
-    fn test_interface_split_ref() {
-        let mut interface = Interface::init::<DummyInterface>("test").unwrap();
-        let (mut reader, mut writer) = interface.split();
-
-        let pkt = reader.read().unwrap();
-        writer.write(pkt).unwrap();
-
-        assert_eq!(1, writer.writer.write_count);
-    }
-
-    #[test]
-    fn test_interface_split_owned() {
-        let interface = Interface::init::<DummyInterface>("test").unwrap();
+    fn split_and_replay() {
+        use crate::prelude::*;
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut interface = Interface::from_parts(
+            EofReader { yielded: false },
+            Sink(tx),
+            Some(MacAddress::default()),
+        );
+        let (reader, writer) = interface.split();
+        assert_eq!(reader.mac_address(), writer.mac_address());
+        assert!(reader.try_iter().next().unwrap().unwrap().is_empty());
+        let packet = Ipv4::default() / Udp::default();
+        writer.send(packet.clone()).unwrap();
+        assert_eq!(rx.recv().unwrap(), packet.finalize_into_bytes().unwrap());
         let (mut reader, mut writer) = interface.into_split();
+        assert!(reader.next_packet().unwrap().is_none());
+        writer.send_bytes(&[1, 2, 3]).unwrap();
+        assert_eq!(rx.recv().unwrap(), [1, 2, 3]);
+    }
 
-        let pkt = reader.read().unwrap();
-        writer.write(pkt).unwrap();
+    struct EofReader {
+        yielded: bool,
+    }
 
-        assert_eq!(1, writer.writer.write_count);
+    impl PacketRead for EofReader {
+        fn read(&mut self) -> Result<Packet, DataLinkError> {
+            if self.yielded {
+                Err(DataLinkError::Eof)
+            } else {
+                self.yielded = true;
+                Ok(Packet::new())
+            }
+        }
+    }
+
+    struct ErrorReader;
+
+    impl PacketRead for ErrorReader {
+        fn read(&mut self) -> Result<Packet, DataLinkError> {
+            Err(DataLinkError::BufferError)
+        }
     }
 
     #[test]
-    fn test_interface_iter() {
-        let mut interface = Interface::init::<DummyInterface>("test").unwrap();
-        assert!(interface.next().is_some());
+    fn test_packet_try_iter_stops_at_eof() {
+        let mut reader = EofReader { yielded: false };
+        let mut packets = reader.try_iter();
+
+        assert!(matches!(packets.next(), Some(Ok(_))));
+        assert!(packets.next().is_none());
     }
 
     #[test]
-    fn test_interface_reader_iter() {
-        let mut interface = InterfaceReader::init::<DummyInterface>("test").unwrap();
-        assert!(interface.next().is_some());
-    }
+    fn test_packet_try_iter_preserves_errors() {
+        let mut reader = ErrorReader;
+        let mut packets = reader.try_iter();
 
-    #[test]
-    fn test_interface_reader_ref_iter() {
-        let mut interface = Interface::init::<DummyInterface>("test").unwrap();
-        let (mut reader, _writer) = interface.split();
-        assert!(reader.next().is_some());
+        assert!(matches!(
+            packets.next(),
+            Some(Err(DataLinkError::BufferError))
+        ));
     }
 }

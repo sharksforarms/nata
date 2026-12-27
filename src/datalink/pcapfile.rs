@@ -1,146 +1,185 @@
-/*!
-Packet interface for reading and writing PCAP files.
-*/
+//! PCAP streams. Copy records directly to preserve metadata and original bytes.
+use super::{DataLinkError, PacketRead, PacketWrite};
 use crate::{
-    datalink::{
-        error::DataLinkError, InterfaceMetadata, InterfaceReader, InterfaceWriter,
-        PacketInterfaceRead, PacketInterfaceWrite, PacketRead, PacketWrite,
-    },
     layer::{ether::Ether, raw::Raw},
-    packet::{Packet, PacketError, PacketParser},
+    Packet, PacketError, Parser,
 };
-use core::convert::TryFrom;
 use pcap_file::pcap::{PcapPacket, PcapReader, PcapWriter};
-use std::fs::File;
-use std::time::{SystemTime, UNIX_EPOCH};
+pub use pcap_file::{pcap::PcapHeader, DataLink, TsResolution};
+use std::{
+    borrow::Cow,
+    convert::TryFrom,
+    fs::File,
+    io::{Read, Write},
+    path::Path,
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
 
-/// Pcap file based interface
-pub struct PcapFile {}
-
-type PcapParserFn =
-    Box<dyn for<'a, 'b> Fn(&'a PacketParser, &'b [u8]) -> Result<(&'b [u8], Packet), PacketError>>;
-
-/// Pcap file reader
-pub struct PcapFileReader {
-    packet_parser: PacketParser,
-    reader: PcapReader<File>,
-    parser_fn: PcapParserFn,
+/// One capture record. The captured length is `data.len()`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CaptureRecord<'a> {
+    /// Time since the Unix epoch.
+    pub timestamp: Duration,
+    /// Original wire length, including any truncated bytes.
+    pub original_len: u32,
+    /// Link type declared by the input file.
+    pub link_type: DataLink,
+    /// Exact captured bytes, independent of decoding.
+    pub data: Cow<'a, [u8]>,
 }
 
-/// Pcap file writer
-pub struct PcapFileWriter {
-    writer: PcapWriter<File>,
-}
-
-impl PacketInterfaceRead for PcapFile {
-    type Reader = PcapFileReader;
-
-    fn init(filename: &str) -> Result<InterfaceReader<Self::Reader>, DataLinkError>
-    where
-        Self: Sized,
-    {
-        <Self as PacketInterfaceRead>::init_with_parser(filename, PacketParser::new())
+impl CaptureRecord<'_> {
+    /// Decode Ethernet records and preserve other link types as raw layers.
+    pub fn decode(&self, parser: &Parser) -> Result<Packet, PacketError> {
+        match self.link_type {
+            DataLink::ETHERNET => parser.parse::<Ether>(&self.data),
+            _ => parser.parse::<Raw>(&self.data),
+        }
     }
 
-    fn init_with_parser(
-        filename: &str,
-        packet_parser: PacketParser,
-    ) -> Result<InterfaceReader<Self::Reader>, DataLinkError>
-    where
-        Self: Sized,
-    {
-        let file_in = File::open(filename)?;
-        let reader = PcapReader::new(file_in)?;
-
-        // Initialize the parser based on the pcap header
-        let parser_fn = match reader.header().datalink {
-            pcap_file::DataLink::ETHERNET => {
-                let pfn: PcapParserFn = Box::new(
-                    |packet_parser: &PacketParser,
-                     i: &[u8]|
-                     -> Result<(&[u8], Packet), PacketError> {
-                        packet_parser.parse_packet::<Ether>(i)
-                    },
-                );
-
-                pfn
-            }
-            _ => {
-                let pfn: PcapParserFn = Box::new(
-                    |packet_parser: &PacketParser,
-                     i: &[u8]|
-                     -> Result<(&[u8], Packet), PacketError> {
-                        packet_parser.parse_packet::<Raw>(i)
-                    },
-                );
-
-                pfn
-            }
-        };
-
-        Ok(InterfaceReader {
-            reader: PcapFileReader {
-                packet_parser,
-                reader,
-                parser_fn,
-            },
-            metadata: InterfaceMetadata { mac_address: None },
-        })
-    }
-}
-
-impl PacketInterfaceWrite for PcapFile {
-    type Writer = PcapFileWriter;
-
-    fn init(filename: &str) -> Result<super::InterfaceWriter<Self::Writer>, DataLinkError>
-    where
-        Self: Sized,
-    {
-        let file_in = File::create(filename)?;
-        let writer = PcapWriter::new(file_in)?;
-
-        Ok(InterfaceWriter {
-            writer: PcapFileWriter { writer },
-            metadata: InterfaceMetadata { mac_address: None },
-        })
-    }
-}
-
-impl PacketRead for PcapFileReader {
-    fn read(&mut self) -> Result<Packet, DataLinkError> {
-        match self.reader.next_packet() {
-            Some(Ok(packet)) => {
-                let (_rest, packet) = (self.parser_fn)(&self.packet_parser, &packet.data)?;
-                // TODO: log warning of un-read data?
-                Ok(packet)
-            }
-            Some(Err(e)) => Err(e.into()),
-            None => Err(DataLinkError::Eof),
+    /// Retain a record after advancing the reader.
+    pub fn into_owned(self) -> CaptureRecord<'static> {
+        CaptureRecord {
+            timestamp: self.timestamp,
+            original_len: self.original_len,
+            link_type: self.link_type,
+            data: Cow::Owned(self.data.into_owned()),
         }
     }
 }
 
-impl PacketWrite for PcapFileWriter {
-    fn write(&mut self, packet: Packet) -> Result<(), DataLinkError> {
-        let data = packet.to_bytes()?;
-        let data_len = u32::try_from(data.len()).map_err(|_e| {
-            DataLinkError::PcapError(format!(
-                "failed to convert packet length {} > {}",
-                data.len(),
-                u32::MAX
-            ))
-        })?;
+/// File-based convenience constructors.
+pub struct PcapFile;
 
+/// Streaming PCAP reader.
+pub struct PcapFileReader<R: Read = File> {
+    parser: Parser,
+    reader: PcapReader<R>,
+}
+
+/// Streaming PCAP writer.
+pub struct PcapFileWriter<W: Write = File> {
+    link_type: DataLink,
+    writer: PcapWriter<W>,
+}
+
+impl PcapFile {
+    /// Open a PCAP file for reading.
+    pub fn open(path: impl AsRef<Path>) -> Result<PcapFileReader, DataLinkError> {
+        PcapFileReader::new(File::open(path)?)
+    }
+    /// Open a PCAP file with custom packet bindings.
+    pub fn open_with_parser(
+        path: impl AsRef<Path>,
+        parser: Parser,
+    ) -> Result<PcapFileReader, DataLinkError> {
+        PcapFileReader::with_parser(File::open(path)?, parser)
+    }
+    /// Create a new Ethernet capture.
+    pub fn create(path: impl AsRef<Path>) -> Result<PcapFileWriter, DataLinkError> {
+        Self::create_with_header(path, PcapHeader::default())
+    }
+    /// Create a capture using the source header when copying records.
+    pub fn create_with_header(
+        path: impl AsRef<Path>,
+        header: PcapHeader,
+    ) -> Result<PcapFileWriter, DataLinkError> {
+        PcapFileWriter::with_header(File::create(path)?, header)
+    }
+}
+
+impl<R: Read> PcapFileReader<R> {
+    /// Read from a byte stream with default bindings.
+    pub fn new(reader: R) -> Result<Self, DataLinkError> {
+        Self::with_parser(reader, Parser::new())
+    }
+    /// Read from a byte stream with the supplied parser.
+    pub fn with_parser(reader: R, parser: Parser) -> Result<Self, DataLinkError> {
+        Ok(Self {
+            reader: PcapReader::new(reader)?,
+            parser,
+        })
+    }
+    /// Original capture header, including timestamp precision and link type.
+    pub fn header(&self) -> PcapHeader {
+        self.reader.header()
+    }
+    /// Read one record without parsing or repairing it.
+    pub fn next_record(&mut self) -> Result<Option<CaptureRecord<'_>>, DataLinkError> {
+        read_record(&mut self.reader)
+    }
+}
+
+fn read_record<R: Read>(
+    reader: &mut PcapReader<R>,
+) -> Result<Option<CaptureRecord<'_>>, DataLinkError> {
+    let header = reader.header();
+    let Some(raw) = reader.next_raw_packet().transpose()? else {
+        return Ok(None);
+    };
+    // Only the captured length is bounded by snaplen. A truncated frame's
+    // original length can exceed it, which pcap-file 2's next_packet rejects.
+    if raw.incl_len > header.snaplen || raw.incl_len > raw.orig_len {
+        return Err(DataLinkError::InvalidRecord(
+            "invalid captured length".into(),
+        ));
+    }
+    let record = raw.try_into_pcap_packet(header.ts_resolution, u32::MAX)?;
+    Ok(Some(CaptureRecord {
+        timestamp: record.timestamp,
+        original_len: record.orig_len,
+        link_type: header.datalink,
+        data: record.data,
+    }))
+}
+
+impl<R: Read + Send> PacketRead for PcapFileReader<R> {
+    fn read(&mut self) -> Result<Packet, DataLinkError> {
+        let record = read_record(&mut self.reader)?.ok_or(DataLinkError::Eof)?;
+        Ok(record.decode(&self.parser)?)
+    }
+}
+
+impl<W: Write> PcapFileWriter<W> {
+    /// Start a PCAP stream with the supplied global header.
+    pub fn with_header(writer: W, header: PcapHeader) -> Result<Self, DataLinkError> {
+        Ok(Self {
+            link_type: header.datalink,
+            writer: PcapWriter::with_header(writer, header)?,
+        })
+    }
+    /// Write a record without decoding. Reject mismatched link types.
+    pub fn write_record(&mut self, record: &CaptureRecord<'_>) -> Result<(), DataLinkError> {
+        if record.link_type != self.link_type {
+            return Err(DataLinkError::InvalidRecord(
+                "capture link type mismatch".into(),
+            ));
+        }
+        self.writer.write_packet(&PcapPacket::new(
+            record.timestamp,
+            record.original_len,
+            &record.data,
+        ))?;
+        Ok(())
+    }
+    /// Recover the underlying stream.
+    pub fn into_inner(self) -> W {
+        self.writer.into_writer()
+    }
+}
+
+impl<W: Write + Send> PacketWrite for PcapFileWriter<W> {
+    fn send_bytes(&mut self, data: &[u8]) -> Result<(), DataLinkError> {
+        let original_len = u32::try_from(data.len())
+            .map_err(|_| DataLinkError::InvalidRecord("frame exceeds u32::MAX".into()))?;
         let timestamp = SystemTime::now()
             .duration_since(UNIX_EPOCH)
-            .map_err(|error| {
-                DataLinkError::PcapError(format!("system clock is before Unix epoch: {error}"))
-            })?;
-        let pcap_packet = PcapPacket::new(timestamp, data_len, &data);
-
-        match self.writer.write_packet(&pcap_packet) {
-            Ok(_) => Ok(()),
-            Err(e) => Err(e.into()),
-        }
+            .map_err(|e| DataLinkError::InvalidRecord(e.to_string()))?;
+        self.write_record(&CaptureRecord {
+            timestamp,
+            original_len,
+            link_type: self.link_type,
+            data: Cow::Borrowed(data),
+        })
     }
 }

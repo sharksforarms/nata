@@ -5,7 +5,8 @@
 Ethernet layer
 */
 
-use crate::layer::{Layer, LayerExt};
+use crate::layer::Field;
+use crate::layer::PacketLayer;
 use alloc::vec::Vec;
 use deku::prelude::*;
 
@@ -15,7 +16,7 @@ mod macaddress;
 pub use ethertype::EtherType;
 pub use macaddress::MacAddress;
 
-use super::{LayerError, LayerOwned};
+use super::{LayerError, Layers};
 
 /**
 Ethernet Frame Header
@@ -48,13 +49,44 @@ pub struct Ether {
     pub src: MacAddress,
 
     /// Protocl type of the payload
-    pub ether_type: EtherType,
+    pub ether_type: Field<EtherType>,
 }
 
-impl Layer for Ether {}
-impl LayerExt for Ether {
-    fn finalize(&mut self, _prev: &[LayerOwned], _next: &[LayerOwned]) -> Result<(), LayerError> {
-        // TODO: Maybe update the type based on the next layer?
+impl Ether {
+    /// Construct an Ethernet II header for an IPv4 payload.
+    ///
+    /// The arguments are ordered as source address, destination address to
+    /// match the usual packet-building call pattern.
+    pub fn new(src: MacAddress, dst: MacAddress) -> Self {
+        Self {
+            src,
+            dst,
+            ether_type: Field::auto(EtherType::IPv4),
+        }
+    }
+
+    /// Set the source MAC address.
+    pub fn src(mut self, src: MacAddress) -> Self {
+        self.src = src;
+        self
+    }
+
+    /// Set the destination MAC address.
+    pub fn dst(mut self, dst: MacAddress) -> Self {
+        self.dst = dst;
+        self
+    }
+
+    /// Set the Ethernet payload type.
+    pub fn ether_type(mut self, ether_type: EtherType) -> Self {
+        self.ether_type.set(ether_type);
+        self
+    }
+}
+
+impl PacketLayer for Ether {
+    automatic_fields!(ether_type);
+    fn finalize(&mut self, _prev: Layers<'_>, _next: Layers<'_>) -> Result<(), LayerError> {
         Ok(())
     }
 
@@ -83,14 +115,14 @@ mod tests {
         case(&hex!("feff200001000000010000000800"), Ether {
             dst: MacAddress([0xfe, 0xff, 0x20, 0x00, 0x01, 0x00]),
             src: MacAddress([0x00, 0x00, 0x01, 0x00, 0x00, 0x00]),
-            ether_type: EtherType::IPv4,
+            ether_type: Field::captured(EtherType::IPv4),
         }),
     )]
     fn test_ether_rw(input: &[u8], expected: Ether) {
         let ret_read = Ether::try_from(input).unwrap();
         assert_eq!(expected, ret_read);
 
-        let ret_write = LayerExt::to_bytes(&ret_read).unwrap();
+        let ret_write = PacketLayer::to_bytes(&ret_read).unwrap();
         assert_eq!(input.to_vec(), ret_write);
     }
 
@@ -100,7 +132,7 @@ mod tests {
             Ether {
                 dst: MacAddress([0x00u8; 6]),
                 src: MacAddress([0x00u8; 6]),
-                ether_type: EtherType::IPv4,
+                ether_type: Field::auto(EtherType::IPv4),
             },
             Ether::default()
         )

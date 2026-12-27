@@ -6,7 +6,7 @@ A Raw layer represents un-parsed data or application data such as a UDP payload
 use alloc::vec::Vec;
 use deku::prelude::*;
 
-use crate::layer::{Layer, LayerError, LayerExt, LayerOwned};
+use crate::layer::{LayerError, PacketLayer};
 
 /// Raw layer
 #[derive(Debug, Default, PartialEq, Clone, DekuRead, DekuWrite)]
@@ -18,24 +18,46 @@ pub struct Raw {
     pub bit_offset: usize,
 }
 
-impl Layer for Raw {}
-impl LayerExt for Raw {
-    fn finalize(&mut self, _prev: &[LayerOwned], _next: &[LayerOwned]) -> Result<(), LayerError> {
-        Ok(())
+impl Raw {
+    /// Construct a raw payload by copying the supplied bytes.
+    pub fn new(data: impl AsRef<[u8]>) -> Self {
+        Self {
+            data: data.as_ref().to_vec(),
+            ..Self::default()
+        }
     }
 
-    fn parse(input: &[u8]) -> Result<(&[u8], Self), LayerError>
-    where
-        Self: Sized,
-    {
-        let ((rest, bit_offset), raw) = Raw::from_bytes((input, 0))?;
-        debug_assert_eq!(0, bit_offset);
-        debug_assert_eq!(0, rest.len());
-        Ok((rest, raw))
+    /// Return the payload bytes.
+    pub fn payload(&self) -> &[u8] {
+        &self.data
+    }
+}
+
+impl From<Vec<u8>> for Raw {
+    fn from(data: Vec<u8>) -> Self {
+        Self {
+            data,
+            bit_offset: 0,
+        }
+    }
+}
+
+impl PacketLayer for Raw {
+    fn encoded_len(&self) -> Result<usize, LayerError> {
+        Ok(self.data.len())
+    }
+
+    fn parse(input: &[u8]) -> Result<(&[u8], Self), LayerError> {
+        Ok((&input[input.len()..], Self::new(input)))
     }
 
     fn to_bytes(&self) -> Result<Vec<u8>, LayerError> {
-        Ok(DekuContainerWrite::to_bytes(self)?)
+        Ok(self.data.clone())
+    }
+
+    fn encode_into(&self, buffer: &mut Vec<u8>) -> Result<(), LayerError> {
+        buffer.extend_from_slice(&self.data);
+        Ok(())
     }
 }
 
@@ -50,7 +72,7 @@ mod tests {
             data: input.to_vec(),
             bit_offset: 0xFF,
         };
-        let ret_write = LayerExt::to_bytes(&layer).unwrap();
+        let ret_write = PacketLayer::to_bytes(&layer).unwrap();
         assert_eq!(input.to_vec(), ret_write);
     }
 

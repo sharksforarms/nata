@@ -1,7 +1,7 @@
 /*!
   Layer error
 */
-use alloc::string::{String, ToString};
+use alloc::string::String;
 use deku::DekuError;
 
 /// Error parsing or building a layer
@@ -15,15 +15,33 @@ pub enum LayerError {
     /// Error during finalization
     Finalize(String),
     /// Deku Error
-    DekuError(String),
+    DekuError(DekuError),
 }
 
 impl From<DekuError> for LayerError {
     fn from(e: DekuError) -> Self {
         match e {
             DekuError::Incomplete(need) => LayerError::Incomplete(need.byte_size()),
-            DekuError::Parse(_) => LayerError::Parse(e.to_string()),
-            _ => LayerError::DekuError(e.to_string()),
+            _ => LayerError::DekuError(e),
+        }
+    }
+}
+
+impl core::fmt::Display for LayerError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::Incomplete(n) => write!(f, "incomplete layer, need {n} bytes"),
+            Self::Parse(s) => write!(f, "cannot parse layer: {s}"),
+            Self::Finalize(s) => write!(f, "cannot finalize layer: {s}"),
+            Self::DekuError(e) => e.fmt(f),
+        }
+    }
+}
+impl core::error::Error for LayerError {
+    fn source(&self) -> Option<&(dyn core::error::Error + 'static)> {
+        match self {
+            Self::DekuError(e) => Some(e),
+            _ => None,
         }
     }
 }

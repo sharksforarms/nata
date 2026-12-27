@@ -19,7 +19,13 @@ pub enum DataLinkError {
     /// Error writing to interface buffer
     BufferError,
     /// Pcap file error
-    PcapError(String),
+    PcapError(pcap_file::PcapError),
+    /// Invalid timestamp or frame size.
+    InvalidRecord(String),
+    /// Invalid live capture setting.
+    InvalidSetting(&'static str),
+    /// Setting unavailable with this backend.
+    UnsupportedSetting(&'static str),
     /// End of file
     Eof,
 }
@@ -35,7 +41,7 @@ impl From<pcap_file::PcapError> for DataLinkError {
     fn from(e: pcap_file::PcapError) -> Self {
         match e {
             pcap_file::PcapError::IoError(e) => DataLinkError::IoError(e),
-            _ => DataLinkError::PcapError(e.to_string()),
+            _ => DataLinkError::PcapError(e),
         }
     }
 }
@@ -47,21 +53,31 @@ impl From<std::io::Error> for DataLinkError {
     }
 }
 
-//impl core::fmt::Display for DataLinkError {
-//fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
-//match *self {
-//DataLinkError::PacketError(ref err) => write!(f, "Packet error: {}", err),
-//DataLinkError::InterfaceNotFound => write!(f, "Interface not found"),
-//DataLinkError::UnhandledInterfaceType => write!(f, "Unhandled interface type"),
-//DataLinkError::IoError(ref err) => write!(f, "IO error: {}", err),
-//DataLinkError::BufferError => write!(f, "Buffer error"),
-//}
-//}
-//}
-
-//#[cfg(feature = "std")]
-//impl std::error::Error for DataLinkError {
-//fn cause(&self) -> Option<&dyn std::error::Error> {
-//Some(self)
-//}
-//}
+impl core::fmt::Display for DataLinkError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::PacketError(e) => e.fmt(f),
+            Self::InterfaceNotFound => f.write_str("interface not found"),
+            Self::UnhandledInterfaceType => f.write_str("unsupported interface type"),
+            Self::IoError(e) => e.fmt(f),
+            Self::BufferError => f.write_str("insufficient interface buffer"),
+            Self::PcapError(e) => e.fmt(f),
+            Self::InvalidRecord(e) => f.write_str(e),
+            Self::InvalidSetting(setting) => write!(f, "invalid capture setting: {setting}"),
+            Self::UnsupportedSetting(setting) => {
+                write!(f, "unsupported capture setting: {setting}")
+            }
+            Self::Eof => f.write_str("end of capture"),
+        }
+    }
+}
+impl core::error::Error for DataLinkError {
+    fn source(&self) -> Option<&(dyn core::error::Error + 'static)> {
+        match self {
+            Self::PacketError(e) => Some(e),
+            Self::IoError(e) => Some(e),
+            Self::PcapError(e) => Some(e),
+            _ => None,
+        }
+    }
+}
