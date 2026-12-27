@@ -3,8 +3,8 @@
 </p>
 
 <p align="center">
-  <a href="https://crates.io/crates/nata"><img src="https://img.shields.io/crates/v/nata.svg" alt="Latest Version"></a>
-  <a href="https://docs.rs/nata"><img src="https://docs.rs/nata/badge.svg" alt="Rust Documentation"></a>
+  <a href="https://crates.io/crates/nata"><img src="https://img.shields.io/crates/v/nata" alt="Latest Version"></a>
+  <a href="https://docs.rs/nata"><img src="https://img.shields.io/docsrs/nata" alt="Rust Documentation"></a>
   <a href="https://github.com/sharksforarms/nata/actions/workflows/main.yml"><img src="https://github.com/sharksforarms/nata/actions/workflows/main.yml/badge.svg" alt="CI Status"></a>
   <a href="https://codecov.io/gh/sharksforarms/nata"><img src="https://codecov.io/gh/sharksforarms/nata/branch/master/graph/badge.svg" alt="codecov"></a>
 </p>
@@ -247,14 +247,50 @@ List the available build, test, lint, and coverage commands with:
 docker compose run --rm build just
 ```
 
-Run only the TShark compatibility suite with:
+### Differential tests with TShark
+
+Stable CI runs two independent suites. Both decode the same capture with Nata
+and TShark, then compare normalized JSON fields packet by packet. The
+[comparison rules](nata-tshark/src/tshark_json.rs) cover frame metadata,
+Ethernet, IPv4, IPv6, TCP, UDP and ICMP. A match only covers the compared fields.
+
+Docker builds TShark from the [pinned Wireshark commit](nata-tshark/wireshark-revision)
+and bundles that checkout’s `test/captures` directory alongside the binary.
+BuildKit caches this stage separately from the Rust tools. Rebuild after a pin
+change, then run either suite locally with the same commands as CI.
 
 ```sh
+docker compose build build
+docker compose run --rm build just tshark-scapy
 docker compose run --rm build just tshark-test
 ```
 
-The container includes the pinned TShark version and fetches the pinned
-Wireshark capture corpus when needed.
+The [Scapy generator](nata-tshark/tests/scapy/generate.py) writes temporary
+PCAPs with fixed timestamps and addresses. Both suites compare UDP payload
+bytes to catch boundary errors such as Ethernet padding. Add a named
+case and its [expectation](nata-tshark/tests/scapy/expectations.txt) together.
+The Wireshark suite uses its own
+[expectations](nata-tshark/tests/wireshark_expectations.txt).
+Outside Docker, set `NATA_TSHARK` to the matching executable. The recipe
+fetches a sparse checkout under `target/wireshark-tests/` unless you set
+`NATA_WIRESHARK_DIR` to an existing checkout.
+
+Use `pass` for matches and `xfail` for known differences. Missing captures,
+unclassified captures, unexpected failures and unexpected passes fail the suite.
+To inspect one case, append its filename. This prints both projections and
+returns a nonzero status on any difference, including a known one.
+
+```sh
+docker compose run --rm build just tshark-scapy ethernet-padding.pcap
+```
+
+For other corpora, pass the directory containing captures and a text file
+with one `relative/path.pcap pass` or `relative/path.pcap xfail` per line.
+
+```sh
+cargo run -p nata-tshark -- suite path/to/captures expectations.txt
+cargo run -p nata-tshark -- compare path/to/captures example.pcap
+```
 
 ## License
 

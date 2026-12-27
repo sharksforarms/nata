@@ -20,7 +20,7 @@ struct Cli {
 enum CliCommand {
     /// Render Nata's common packet fields as JSON.
     Json(JsonArgs),
-    /// Run the compatibility suite against a Wireshark checkout.
+    /// Run the compatibility suite against a capture directory.
     Suite(SuiteArgs),
     /// Compare one capture's Nata and TShark JSON projections.
     Compare(CompareArgs),
@@ -34,7 +34,7 @@ struct JsonArgs {
 
 #[derive(Debug, Args)]
 struct SuiteArgs {
-    #[arg(value_name = "WIRESHARK_CHECKOUT")]
+    #[arg(value_name = "CAPTURES_DIR")]
     corpus_dir: PathBuf,
     #[arg(value_name = "EXPECTATIONS_FILE")]
     expectations_file: PathBuf,
@@ -44,7 +44,7 @@ struct SuiteArgs {
 
 #[derive(Debug, Args)]
 struct CompareArgs {
-    #[arg(value_name = "WIRESHARK_CHECKOUT")]
+    #[arg(value_name = "CAPTURES_DIR")]
     corpus_dir: PathBuf,
     #[arg(value_name = "CAPTURE")]
     capture: String,

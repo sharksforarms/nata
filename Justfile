@@ -10,7 +10,7 @@ toolchain := if pipeline == "msrv" { msrv } else if pipeline == "stable" { stabl
 # Feature combinations exercised by the test and coverage matrix.
 feature_matrix := "std libpcap std,libpcap"
 wireshark_repo := env_var_or_default("NATA_WIRESHARK_REPO", "https://gitlab.com/wireshark/wireshark.git")
-wireshark_revision := env_var_or_default("NATA_WIRESHARK_REVISION", "4f63ea0eae68cf6facea31604994f1a339e43640")
+wireshark_revision := env_var_or_default("NATA_WIRESHARK_REVISION", `cat nata-tshark/wireshark-revision`)
 tshark_manifest := "nata-tshark/Cargo.toml"
 
 default:
@@ -32,7 +32,17 @@ test:
     done
     cargo +{{toolchain}} test -p nata-tshark --all-targets
 
-tshark-test capture="" wireshark_dir="":
+# Fail early if an old local image is still installed after a pin update.
+_check-tshark:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    if [ -f /opt/wireshark/revision ] && ! cmp -s /opt/wireshark/revision nata-tshark/wireshark-revision; then
+        echo "Wireshark revision changed. Rebuild with docker compose build build" >&2
+        exit 1
+    fi
+    "${NATA_TSHARK:-tshark}" --version | sed -n '1p'
+
+tshark-test capture="" wireshark_dir="": _check-tshark
     #!/usr/bin/env bash
     set -euo pipefail
 
@@ -42,37 +52,28 @@ tshark-test capture="" wireshark_dir="":
         exit 2
     fi
 
-    if [ -n "$local_dir" ]; then
-        corpus_dir="$local_dir"
-        local_checkout=true
-    elif [ -n "${NATA_WIRESHARK_DIR:-}" ]; then
-        corpus_dir="$NATA_WIRESHARK_DIR"
-        local_checkout=true
+    corpus_dir="${local_dir:-${NATA_WIRESHARK_DIR:-}}"
+    revision={{ quote(wireshark_revision) }}
+    if [ -n "$corpus_dir" ]; then
+        git -C "$corpus_dir" rev-parse --is-inside-work-tree >/dev/null
+    elif [ -f /opt/wireshark/revision ] && [ "$(cat /opt/wireshark/revision)" = "$revision" ]; then
+        # The Docker image includes the captures from the TShark source tree.
+        corpus_dir=/opt/wireshark
     else
-        corpus_dir="target/wireshark-tests/{{wireshark_revision}}"
-        local_checkout=false
-        if ! git -C "$corpus_dir" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
-            if [ -e "$corpus_dir" ]; then
-                echo "Wireshark corpus path exists but is not a git checkout: $corpus_dir" >&2
-                exit 2
-            fi
+        corpus_dir="target/wireshark-tests/$revision"
+        if [ ! -e "$corpus_dir" ]; then
             mkdir -p "$(dirname "$corpus_dir")"
             git clone --depth 1 --filter=blob:none --no-tags --sparse \
-                "{{wireshark_repo}}" "$corpus_dir"
+                {{ quote(wireshark_repo) }} "$corpus_dir"
             git -C "$corpus_dir" sparse-checkout set test/captures
         fi
-    fi
-
-    if ! git -C "$corpus_dir" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
-        echo "Wireshark directory is not a git checkout: $corpus_dir" >&2
-        exit 2
-    fi
-
-    if [ "$local_checkout" = false ]; then
-        checked_out_revision=$(git -C "$corpus_dir" rev-parse HEAD)
-        if [ "$checked_out_revision" != "{{wireshark_revision}}" ]; then
-            git -C "$corpus_dir" fetch --depth 1 origin "{{wireshark_revision}}"
-            git -C "$corpus_dir" checkout --detach "{{wireshark_revision}}"
+        if [ ! -d "$corpus_dir/.git" ]; then
+            echo "Wireshark corpus path is not a Git checkout: $corpus_dir" >&2
+            exit 2
+        fi
+        if [ "$(git -C "$corpus_dir" rev-parse HEAD)" != "$revision" ]; then
+            git -C "$corpus_dir" fetch --depth 1 origin "$revision"
+            git -C "$corpus_dir" checkout --detach FETCH_HEAD
         fi
     fi
 
@@ -84,10 +85,25 @@ tshark-test capture="" wireshark_dir="":
     capture_name={{ quote(capture) }}
     if [ -n "$capture_name" ]; then
         cargo +{{toolchain}} run --manifest-path "{{tshark_manifest}}" -- compare \
-            "$corpus_dir" "$capture_name"
+            "$corpus_dir/test/captures" "$capture_name"
     else
         cargo +{{toolchain}} run --manifest-path "{{tshark_manifest}}" -- suite \
-            "$corpus_dir" nata-tshark/tests/wireshark_expectations.txt
+            "$corpus_dir/test/captures" nata-tshark/tests/wireshark_expectations.txt
+    fi
+
+tshark-scapy capture="": _check-tshark
+    #!/usr/bin/env bash
+    set -euo pipefail
+    fixtures=nata-tshark/tests/scapy
+    mkdir -p target
+    captures=$(mktemp -d target/scapy.XXXXXXXX)
+    trap 'rm -rf "$captures"' EXIT
+    python3 "$fixtures/generate.py" "$captures"
+    name={{ quote(capture) }}
+    if [ -n "$name" ]; then
+        cargo +{{toolchain}} run -p nata-tshark -- compare "$captures" "$name"
+    else
+        cargo +{{toolchain}} run -p nata-tshark -- suite "$captures" "$fixtures/expectations.txt"
     fi
 
 lint:
@@ -121,6 +137,7 @@ ci-msrv:
 
 ci-stable:
     NATA_TOOLCHAIN=stable just ci
+    NATA_TOOLCHAIN=stable just tshark-scapy
     NATA_TOOLCHAIN=stable just tshark-test
 
 ci-lint:

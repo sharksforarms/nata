@@ -1,0 +1,49 @@
+"""Write deterministic, offline captures, one parsing scenario per file."""
+
+import argparse
+from pathlib import Path
+
+from scapy.layers.inet import ICMP, IP, TCP, UDP
+from scapy.layers.inet6 import IPv6
+from scapy.layers.l2 import Ether
+from scapy.utils import wrpcap
+
+
+def cases():
+    eth = Ether(src="02:00:00:00:00:01", dst="02:00:00:00:00:02")
+    ip = IP(src="192.0.2.1", dst="198.51.100.2")
+    ip6 = IPv6(src="2001:db8::1", dst="2001:db8::2")
+    udp = UDP(sport=50001, dport=50002)
+
+    yield "ipv4-udp", eth / ip / udp / b"hi"
+    yield "ipv6-udp", eth / ip6 / udp / b"\x00\x01\xff"
+    yield "empty-udp", eth / ip / udp
+    yield "icmp-echo", eth / ip / ICMP(id=42, seq=7) / b"ping"
+    yield "tcp-syn", eth / ip / TCP(sport=50001, dport=50002, seq=12345)
+    yield "ipv6-tcp-options", eth / ip6 / TCP(
+        sport=50001,
+        dport=50002,
+        options=[("MSS", 1460), ("SAckOK", b""), ("NOP", None), ("WScale", 7)],
+    )
+
+    # Freeze IP and UDP lengths/checksums before appending Ethernet padding.
+    frame = bytes(eth / ip / udp / b"hi")
+    yield "ethernet-padding", Ether(frame.ljust(60, b"\x00"))
+    # A later fragment has no TCP header, even though the IP protocol is TCP.
+    yield "ipv4-later-fragment", eth / IP(
+        src=ip.src, dst=ip.dst, proto=6, frag=1
+    ) / b"abcdefgh"
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("output", type=Path)
+    output = parser.parse_args().output
+    output.mkdir(parents=True, exist_ok=True)
+    for name, packet in cases():
+        packet.time = 1700000000
+        wrpcap(str(output / f"{name}.pcap"), packet, endianness="<")
+
+
+if __name__ == "__main__":
+    main()

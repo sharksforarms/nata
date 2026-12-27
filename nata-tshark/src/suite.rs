@@ -5,8 +5,6 @@ use std::{
     path::{Path, PathBuf},
 };
 
-const WIRESHARK_TESTS_DIR: &str = "test/captures";
-
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum ExpectedStatus {
     Pass,
@@ -59,30 +57,44 @@ pub(crate) fn run_suite(
         Vec::new()
     };
 
+    // Each comparison starts a separate TShark process. Bound peak memory
+    // and keep output in manifest order regardless of completion order.
+    let jobs = std::thread::available_parallelism().map_or(1, |n| n.get().min(4));
     let mut counts = SuiteCounts::default();
-    for (name, expected_status) in selected {
-        let observed = run_case(&capture_path(corpus_dir, name)?);
-        match expected_status {
-            ExpectedStatus::Pass => match observed {
-                Observed::Pass => {
-                    counts.pass += 1;
-                    println!("PASS  {name}");
-                }
-                Observed::Fail(reason) => {
-                    counts.fail += 1;
-                    println!("FAIL  {name}: {reason}");
-                }
-            },
-            ExpectedStatus::Xfail => match observed {
-                Observed::Pass => {
-                    counts.xpass += 1;
-                    println!("XPASS {name}");
-                }
-                Observed::Fail(reason) => {
-                    counts.xfail += 1;
-                    println!("XFAIL {name}: {reason}");
-                }
-            },
+    for batch in selected.chunks(jobs) {
+        let results = std::thread::scope(|scope| {
+            let handles: Vec<_> = batch
+                .iter()
+                .map(|(name, _)| scope.spawn(move || run_case(&corpus_dir.join(name))))
+                .collect();
+            handles
+                .into_iter()
+                .map(|handle| handle.join().unwrap())
+                .collect::<Vec<_>>()
+        });
+        for ((name, expected_status), observed) in batch.iter().zip(results) {
+            match expected_status {
+                ExpectedStatus::Pass => match observed {
+                    Observed::Pass => {
+                        counts.pass += 1;
+                        println!("PASS  {name}");
+                    }
+                    Observed::Fail(reason) => {
+                        counts.fail += 1;
+                        println!("FAIL  {name}: {reason}");
+                    }
+                },
+                ExpectedStatus::Xfail => match observed {
+                    Observed::Pass => {
+                        counts.xpass += 1;
+                        println!("XPASS {name}");
+                    }
+                    Observed::Fail(reason) => {
+                        counts.xfail += 1;
+                        println!("XFAIL {name}: {reason}");
+                    }
+                },
+            }
         }
     }
 
@@ -105,14 +117,15 @@ pub(crate) fn run_suite(
 }
 
 fn run_case(path: &Path) -> Observed {
-    let nata = nata_json::read_capture(path).and_then(|capture| nata_json::render_json(&capture));
-    let tshark = tshark_json::run_tshark_json(path);
-
-    match (nata, tshark) {
-        (Ok(nata), Ok(tshark)) if nata == tshark => Observed::Pass,
-        (Err(error), _) => Observed::Fail(format!("Nata JSON generation failed: {error}")),
-        (_, Err(error)) => Observed::Fail(format!("TShark JSON generation failed: {error}")),
-        (Ok(_), Ok(_)) => Observed::Fail("JSON mismatch".to_string()),
+    let nata =
+        match nata_json::read_capture(path).and_then(|capture| nata_json::render_json(&capture)) {
+            Ok(value) => value,
+            Err(error) => return Observed::Fail(format!("Nata JSON generation failed: {error}")),
+        };
+    match tshark_json::run_tshark_json(path) {
+        Ok(tshark) if nata == tshark => Observed::Pass,
+        Ok(_) => Observed::Fail("JSON mismatch".to_string()),
+        Err(error) => Observed::Fail(format!("TShark JSON generation failed: {error}")),
     }
 }
 
@@ -163,7 +176,7 @@ fn validate_expectations(
         let path = capture_path(corpus_dir, name)?;
         if !path.is_file() {
             return Err(format!(
-                "expectations contain capture absent from Wireshark checkout: {}",
+                "expectations contain capture absent from corpus: {}",
                 path.display()
             ));
         }
@@ -175,9 +188,8 @@ fn unclassified_captures(
     corpus_dir: &Path,
     expectations: &BTreeMap<String, ExpectedStatus>,
 ) -> Result<Vec<String>, String> {
-    let captures_dir = corpus_dir.join(WIRESHARK_TESTS_DIR);
     let mut captures = Vec::new();
-    collect_capture_names(&captures_dir, Path::new(""), &mut captures)?;
+    collect_capture_names(corpus_dir, Path::new(""), &mut captures)?;
     captures.retain(|name| !expectations.contains_key(name));
     captures.sort();
     Ok(captures)
@@ -242,9 +254,9 @@ pub(crate) fn capture_path(corpus_dir: &Path, name: &str) -> Result<PathBuf, Str
         .components()
         .any(|component| component == std::path::Component::ParentDir)
     {
-        return Err(format!("capture name escapes test/captures: {name}"));
+        return Err(format!("capture name escapes capture directory: {name}"));
     }
-    Ok(corpus_dir.join(WIRESHARK_TESTS_DIR).join(capture_name))
+    Ok(corpus_dir.join(capture_name))
 }
 
 #[cfg(test)]
@@ -263,7 +275,7 @@ mod tests {
             .as_nanos();
         let corpus_dir =
             std::env::temp_dir().join(format!("nata-tshark-suite-{}-{unique}", std::process::id()));
-        let captures_dir = corpus_dir.join(WIRESHARK_TESTS_DIR).join("nested");
+        let captures_dir = corpus_dir.join("nested");
         fs::create_dir_all(&captures_dir).unwrap();
         File::create(captures_dir.join("known.pcap")).unwrap();
         File::create(captures_dir.join("new.pcapng.gz")).unwrap();
@@ -291,7 +303,7 @@ mod tests {
     #[test]
     fn allows_parent_components_in_corpus_path() {
         let corpus_dir = Path::new("target").join("wireshark").join("..");
-        let expected = corpus_dir.join(WIRESHARK_TESTS_DIR).join("sample.pcap");
+        let expected = corpus_dir.join("sample.pcap");
 
         assert_eq!(capture_path(&corpus_dir, "sample.pcap").unwrap(), expected);
     }

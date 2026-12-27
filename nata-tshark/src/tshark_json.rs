@@ -21,6 +21,7 @@ const TSHARK_IGNORE_FIELDS: &[&str] = &[
     "frame.interface_id*",
     "frame.interface_description",
     "frame.encap_type",
+    "frame.encoding",
     "frame.time*",
     "frame.offset_shift",
     "frame.marked",
@@ -37,6 +38,7 @@ const TSHARK_IGNORE_FIELDS: &[&str] = &[
     "eth.padding*",
     "eth.src.*",
     "eth.src_resolved",
+    "eth.stream",
     "eth.trailer",
     "ip.addr",
     "ip.checksum.status",
@@ -46,6 +48,7 @@ const TSHARK_IGNORE_FIELDS: &[&str] = &[
     "ip.host",
     "ip.opt*",
     "ip.src_host",
+    "ip.stream",
     "ip.ttl.lncb",
     "ipv6.dst_host",
     "ipv6.dst_slaac_mac",
@@ -57,12 +60,14 @@ const TSHARK_IGNORE_FIELDS: &[&str] = &[
     "ipv6.slaac_mac",
     "ipv6.src_host",
     "ipv6.src_slaac_mac",
+    "ipv6.stream",
     "ipv6.tclass.*",
     "tcp.ack_raw",
     "tcp.analysis*",
     "tcp.checksum.status",
     "tcp.completeness*",
     "tcp.connection*",
+    "tcp.fingerprint*",
     "tcp.flags.*",
     "tcp.len",
     "tcp.nxtseq",
@@ -76,16 +81,18 @@ const TSHARK_IGNORE_FIELDS: &[&str] = &[
     "tcp.segment_data",
     "tcp.seq_raw",
     "tcp.stream",
+    "tcp.stream.*",
     "tcp.time*",
     "tcp.window_size",
     "tcp.window_size_scalefactor",
     "udp.checksum.status",
-    "udp.payload",
     "udp.port",
     "udp.pdu.size",
     "udp.stream",
+    "udp.stream.*",
     "udp.time*",
     "icmp.checksum.status",
+    "icmp.data",
     "icmp.data_time*",
     "icmp.ident_le",
     "icmp.resp_to",
@@ -105,7 +112,10 @@ pub(crate) fn run_tshark_json(path: &Path) -> Result<Value, String> {
         .arg("-r")
         .arg(path)
         .arg("-T")
-        .arg("json");
+        .arg("json")
+        // Omit unrelated application trees before serializing large captures.
+        .arg("-J")
+        .arg(TSHARK_COMPARE_LAYERS.join(" "));
 
     let output = command
         .output()
@@ -219,6 +229,15 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn preserves_udp_payload_bytes() {
+        let input = json!([{"_source": {"layers": {"udp": {"udp.payload": "00:ff"}}}}]);
+        assert_eq!(
+            normalize_tshark_json(input).unwrap(),
+            json!([{"udp.payload": ["00:ff"]}])
+        );
+    }
+
+    #[test]
     fn normalized_tshark_json_flattens_layers_and_applies_ignore_list() {
         let input = json!([{
             "_index": "packets-2026-09-04",
@@ -227,17 +246,19 @@ mod tests {
                     "frame": {
                         "frame.number": "1",
                         "frame.len": "60",
+                        "frame.encoding": "0",
                         "frame.time": "not comparable"
                     },
                     "ip": {
                         "ip.src": "192.0.2.1",
+                        "ip.stream": "0",
                         "ip.new_field": "visible",
                         "ip.flags_tree": {
                             "ip.flags.df": "1"
                         }
                     },
                     "tcp": [
-                        {"tcp.srcport": "1234"},
+                        {"tcp.srcport": "1234", "tcp.stream.pnum": "1", "tcp.fingerprint.raw": "2,4"},
                         {"tcp.srcport": "4321"},
                         {"tcp.dstport": "5678"}
                     ],

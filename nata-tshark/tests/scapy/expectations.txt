@@ -1,0 +1,10 @@
+ipv4-udp.pcap pass
+ipv6-udp.pcap pass
+empty-udp.pcap pass
+icmp-echo.pcap pass
+tcp-syn.pcap pass
+ipv6-tcp-options.pcap pass
+# Nata includes Ethernet padding in the UDP payload.
+ethernet-padding.pcap xfail
+# Nata attempts to decode a TCP header in a non-initial fragment.
+ipv4-later-fragment.pcap xfail

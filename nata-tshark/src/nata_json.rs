@@ -4,12 +4,14 @@ use nata::{
     layer::{
         ether::Ether,
         ip::{Ipv4, Ipv6},
+        raw::Raw,
+        udp::Udp,
     },
     packet::{Packet, Parser},
 };
 use pcap_file::DataLink;
 use serde_json::Value;
-use std::path::Path;
+use std::{fmt::Write, path::Path};
 
 pub(crate) fn read_capture(path: &Path) -> Result<Vec<CapturePacket>, String> {
     let mut reader = CaptureReader::open(path)
@@ -74,9 +76,54 @@ fn packet_fields(
         capture_packet.data.len().to_string(),
     );
 
-    for layer in packet.iter() {
+    let mut layers = packet.iter().peekable();
+    while let Some(layer) = layers.next() {
         set_layer_fields(layer, &mut fields)?;
+        if !layer.as_any().is::<Udp>() {
+            continue;
+        }
+        let Some(raw) = layers
+            .peek()
+            .and_then(|next| next.as_any().downcast_ref::<Raw>())
+        else {
+            continue;
+        };
+        // TShark omits udp.payload for empty datagrams.
+        if let Some((first, rest)) = raw.payload().split_first() {
+            let mut bytes = String::with_capacity(3 * raw.payload().len() - 1);
+            write!(bytes, "{first:02x}").unwrap();
+            for byte in rest {
+                write!(bytes, ":{byte:02x}").unwrap();
+            }
+            set_field(&mut fields, "udp.payload", bytes);
+        }
     }
 
     Ok(fields)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn renders_udp_bytes_in_tshark_format() {
+        for payload in [&[0x00, 0x0a, 0xff][..], &[]] {
+            let data = (Ipv4::default() / Udp::new(50001, 50002) / Raw::new(payload))
+                .finalize_into_bytes()
+                .unwrap();
+            let capture = CapturePacket {
+                link_type: DataLink::IPV4,
+                original_len: data.len() as u32,
+                data,
+            };
+            let packets = render_json(&[capture]).unwrap();
+            if payload.is_empty() {
+                assert!(packets[0].get("udp.payload").is_none());
+            } else {
+                assert_eq!(packets[0]["udp.payload"], json!(["00:0a:ff"]));
+            }
+        }
+    }
 }
