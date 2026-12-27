@@ -40,9 +40,9 @@ fn usage(program: &str) -> ! {
 }
 
 fn tcp_payload<'a>(ipv4: &Ipv4, tcp: &Tcp, raw: Option<&'a Raw>) -> &'a [u8] {
-    let ip_header_length = usize::from(ipv4.ihl) * 4;
-    let tcp_header_length = usize::from(tcp.offset) * 4;
-    let payload_length = usize::from(ipv4.length)
+    let ip_header_length = usize::from(ipv4.ihl.get()) * 4;
+    let tcp_header_length = usize::from(tcp.offset.get()) * 4;
+    let payload_length = usize::from(ipv4.length.get())
         .saturating_sub(ip_header_length)
         .saturating_sub(tcp_header_length);
     let captured = raw.map_or(&[][..], |raw| raw.data.as_slice());
@@ -75,13 +75,13 @@ fn build_reply(
         .layer(Ether {
             dst: request_ether.src.clone(),
             src: server_mac.clone(),
-            ether_type: EtherType::IPv4,
+            ether_type: EtherType::IPv4.into(),
         })
         .layer(Ipv4 {
             src: request_ipv4.dst,
             dst: request_ipv4.src,
             ttl: 64,
-            protocol: IpProtocol::TCP,
+            protocol: IpProtocol::TCP.into(),
             identification: request_ipv4.identification.wrapping_add(1),
             flags: 0b010,
             ..Ipv4::default()
@@ -128,7 +128,7 @@ fn main() {
         .mac_address()
         .cloned()
         .expect("interface does not have a MAC address");
-    let (mut reader, mut writer) = interface.split();
+    let (reader, writer) = interface.split();
 
     println!("listening on {interface_name}, port {port}");
 
@@ -205,12 +205,12 @@ mod tests {
         let request_ether = Ether {
             src: MacAddress([0x02, 0, 0, 0, 0, 1]),
             dst: MacAddress([0x02, 0, 0, 0, 0, 2]),
-            ether_type: EtherType::IPv4,
+            ether_type: EtherType::IPv4.into(),
         };
         let request_ipv4 = Ipv4 {
             src: 0xc000_0201,
             dst: 0xc633_6402,
-            protocol: IpProtocol::TCP,
+            protocol: IpProtocol::TCP.into(),
             ..Ipv4::default()
         };
         let request_tcp = Tcp {
@@ -248,7 +248,7 @@ mod tests {
         assert_eq!(tcp.flags.ack, 1);
         assert_eq!(tcp.flags.push, 1);
         assert_eq!(tcp.flags.fin, 1);
-        assert_ne!(tcp.checksum, 0);
+        assert_ne!(tcp.checksum.get(), 0);
         assert_eq!(raw.data, HTTP_RESPONSE);
     }
 }

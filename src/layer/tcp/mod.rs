@@ -2,7 +2,8 @@
 TCP layer
 */
 use crate::layer::ip::{IpProtocol, Ipv4, Ipv6};
-use crate::layer::{LayerError, LayerOwned, PacketLayer};
+use crate::layer::Field;
+use crate::layer::{LayerError, Layers, PacketLayer};
 use alloc::{string::ToString, vec::Vec};
 use core::convert::TryFrom;
 use deku::prelude::*;
@@ -133,13 +134,13 @@ pub struct Tcp {
     pub ack: u32,
     /// size of tcp header in 32-bit words
     #[deku(bits = "4")]
-    pub offset: u8,
+    pub offset: Field<u8>,
     pub flags: TcpFlags,
     pub window: u16,
-    pub checksum: u16,
+    pub checksum: Field<u16>,
     pub urgptr: u16,
     #[deku(
-        bytes_read = "offset.checked_sub(5).and_then(|value| value.checked_mul(4)).ok_or_else(|| DekuError::Parse(\"error: invalid tcp offset\".into()))?"
+        bytes_read = "offset.get().checked_sub(5).and_then(|value| value.checked_mul(4)).ok_or_else(|| DekuError::Parse(\"error: invalid tcp offset\".into()))?"
     )]
     pub options: Vec<TcpOption>,
 }
@@ -151,10 +152,10 @@ impl Default for Tcp {
             dport: 0,
             seq: 0,
             ack: 0,
-            offset: 5,
+            offset: Field::auto(5),
             flags: TcpFlags::default(),
             window: 0,
-            checksum: 0,
+            checksum: Field::auto(0),
             urgptr: 0,
             options: Vec::new(),
         }
@@ -162,6 +163,18 @@ impl Default for Tcp {
 }
 
 impl Tcp {
+    /// Override the checksum field, including with zero.
+    pub fn checksum(mut self, value: u16) -> Self {
+        self.checksum.set(value);
+        self
+    }
+
+    /// Override the offset field, including with zero.
+    pub fn offset(mut self, value: u8) -> Self {
+        self.offset.set(value);
+        self
+    }
+
     /// Construct a TCP header with the supplied ports.
     pub fn new(sport: u16, dport: u16) -> Self {
         Self {
@@ -227,7 +240,7 @@ impl Ipv6PseudoHeader {
             dst: ipv6.dst,
             length: tcp_length,
             zeros: [0; 3],
-            next_header: ipv6.next_header,
+            next_header: ipv6.next_header.get(),
         }
     }
 }
@@ -249,23 +262,31 @@ impl Ipv4PseudoHeader {
             src: ipv4.src,
             dst: ipv4.dst,
             zeros: 0,
-            protocol: ipv4.protocol,
+            protocol: ipv4.protocol.get(),
             length: tcp_length,
         }
     }
 }
 
 impl PacketLayer for Tcp {
-    fn finalize(&mut self, prev: &[LayerOwned], next: &[LayerOwned]) -> Result<(), LayerError> {
+    automatic_fields!(offset, checksum);
+    fn finalize(&mut self, prev: Layers<'_>, next: Layers<'_>) -> Result<(), LayerError> {
         let tcp_header = {
             let data = PacketLayer::to_bytes(self)?; // TODO: We could verify options length instead
 
             // align tcp header to 32-bit boundary for offset calculation
-            let pad_amt = 4 * data.len().div_ceil(4) - data.len();
+            let words = data.len().div_ceil(4);
+            if words > 15 {
+                return Err(LayerError::Finalize(
+                    "TCP header exceeds 60 bytes".to_string(),
+                ));
+            }
+            let pad_amt = 4 * words - data.len();
             for _ in 0..pad_amt {
                 self.options.push(TcpOption::EOL);
             }
 
+            self.offset.resolve(words as u8);
             let mut data = PacketLayer::to_bytes(self)?;
 
             // Clear checksum bytes for calculation
@@ -278,7 +299,7 @@ impl PacketLayer for Tcp {
 
         // Update the tcp checksum
         if let Some(prev_layer) = prev.last() {
-            let tcp_payload = crate::layer::utils::layers_to_bytes(next)?;
+            let tcp_payload = next.to_bytes()?;
 
             // length of tcp header + tcp_payload
             let tcp_length = tcp_header_len
@@ -319,18 +340,9 @@ impl PacketLayer for Tcp {
                 data.extend(tcp_header);
                 data.extend(tcp_payload);
 
-                self.checksum = super::ip::checksum(&data)
+                self.checksum.resolve(super::ip::checksum(&data));
             }
         }
-
-        debug_assert_eq!(
-            0,
-            tcp_header_len % 4,
-            "dev error: tcp header should be aligned"
-        );
-        // Update offset
-        self.offset = u8::try_from(tcp_header_len / 4)
-            .map_err(|_e| LayerError::Finalize("Failed to convert tcp offset to u8".to_string()))?;
 
         Ok(())
     }
@@ -374,8 +386,8 @@ mod tests {
             impl PacketLayer for $name {
                 fn finalize(
                     &mut self,
-                    _prev: &[LayerOwned],
-                    _next: &[LayerOwned],
+                    _prev: Layers<'_>,
+                    _next: Layers<'_>,
                 ) -> Result<(), LayerError> {
                     unimplemented!()
                 }
@@ -405,10 +417,10 @@ mod tests {
                 dport: 80,
                 seq: 951057940,
                 ack: 290218380,
-                offset: 5,
+                offset: Field::captured(5),
                 flags: TcpFlags { ack: 1, push: 1, ..TcpFlags::default()},
                 window: 9660,
-                checksum: 0xa958,
+                checksum: Field::captured(0xa958),
                 urgptr: 0,
                 options: Vec::new(),
             },
@@ -420,10 +432,10 @@ mod tests {
                 dport: 80,
                 seq: 2263792740,
                 ack: 3839277976,
-                offset: 11,
+                offset: Field::captured(11),
                 flags: TcpFlags { ack: 1, ..TcpFlags::default()},
                 window: 196,
-                checksum: 0x9afc,
+                checksum: Field::captured(0x9afc),
                 urgptr: 0,
                 options: vec![
                     TcpOption::NOP, TcpOption::NOP,
@@ -469,10 +481,10 @@ mod tests {
                 dport: 0,
                 seq: 0,
                 ack: 0,
-                offset: 5,
+                offset: Field::auto(5),
                 flags: TcpFlags::default(),
                 window: 0,
-                checksum: 0,
+                checksum: Field::auto(0),
                 urgptr: 0,
                 options: Vec::new(),
             },
@@ -483,9 +495,9 @@ mod tests {
     #[test]
     fn test_tcp_finalize_offset() {
         let mut tcp = Tcp::default();
-        assert_eq!(5, tcp.offset);
-        tcp.finalize(&[], &[]).unwrap();
-        assert_eq!(5, tcp.offset);
+        assert_eq!(5, tcp.offset.get());
+        tcp.finalize(Layers(&[]), Layers(&[])).unwrap();
+        assert_eq!(5, tcp.offset.get());
 
         // Extend the tcp options by 32 bits
         tcp.options.push(TcpOption::NOP);
@@ -493,8 +505,8 @@ mod tests {
         tcp.options.push(TcpOption::NOP);
         tcp.options.push(TcpOption::NOP);
 
-        tcp.finalize(&[], &[]).unwrap();
-        assert_eq!(6, tcp.offset);
+        tcp.finalize(Layers(&[]), Layers(&[])).unwrap();
+        assert_eq!(6, tcp.offset.get());
     }
 
     #[test]
@@ -503,7 +515,7 @@ mod tests {
         assert!(tcp.options.is_empty());
 
         // Already aligned
-        tcp.finalize(&[], &[]).unwrap();
+        tcp.finalize(Layers(&[]), Layers(&[])).unwrap();
         assert!(tcp.options.is_empty());
 
         // Extend the tcp options to be unaligned
@@ -511,7 +523,7 @@ mod tests {
         tcp.options.push(TcpOption::NOP);
         assert_eq!(vec![TcpOption::NOP; 2], tcp.options);
 
-        tcp.finalize(&[], &[]).unwrap();
+        tcp.finalize(Layers(&[]), Layers(&[])).unwrap();
 
         // Verify that it's aligned with EOL
         assert_eq!(
@@ -534,12 +546,12 @@ mod tests {
         let mut tcp = Tcp::default();
 
         tcp.finalize(
-            &[ipv4],
-            &[Layer100::boxed(), Layer0::boxed(), Layer100::boxed()],
+            Layers(&[ipv4]),
+            Layers(&[Layer100::boxed(), Layer0::boxed(), Layer100::boxed()]),
         )
         .unwrap();
 
-        assert_eq!(expected_checksum, tcp.checksum);
+        assert_eq!(expected_checksum, tcp.checksum.get());
     }
 
     #[test]
@@ -551,28 +563,29 @@ mod tests {
         let mut tcp = Tcp::default();
 
         tcp.finalize(
-            &[ipv6],
-            &[Layer100::boxed(), Layer0::boxed(), Layer100::boxed()],
+            Layers(&[ipv6]),
+            Layers(&[Layer100::boxed(), Layer0::boxed(), Layer100::boxed()]),
         )
         .unwrap();
 
-        assert_eq!(expected_checksum, tcp.checksum);
+        assert_eq!(expected_checksum, tcp.checksum.get());
     }
 
     #[test]
     fn test_tcp_finalize() {
         let mut tcp = Tcp::default();
-        assert_eq!(0, tcp.checksum);
-        assert_eq!(5, tcp.offset);
+        assert_eq!(0, tcp.checksum.get());
+        assert_eq!(5, tcp.offset.get());
 
         tcp.options.push(TcpOption::NOP);
         let ipv4 = Box::new(Ipv4::default());
-        tcp.finalize(&[ipv4], &[Layer100::boxed()]).unwrap();
+        tcp.finalize(Layers(&[ipv4]), Layers(&[Layer100::boxed()]))
+            .unwrap();
 
         // Only these fields should change during a finalize
         let expected_tcp = Tcp {
-            checksum: 0xB07A,
-            offset: 6,
+            checksum: Field::computed(0xA07A),
+            offset: Field::computed(6),
             options: vec![
                 TcpOption::NOP,
                 TcpOption::EOL,

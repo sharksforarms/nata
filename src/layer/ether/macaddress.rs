@@ -16,6 +16,8 @@ pub struct MacAddress(pub [u8; MACADDR_SIZE]);
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MacAddressParseError;
 
+impl core::error::Error for MacAddressParseError {}
+
 impl fmt::Display for MacAddressParseError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.write_str("invalid MAC address; expected six hexadecimal octets")

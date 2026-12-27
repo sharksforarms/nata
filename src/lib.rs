@@ -7,7 +7,7 @@ Nata enables extensible parsing and crafting of network packets.
 
 # Layer
 
-A [`PacketLayer`](crate::layer::PacketLayer) represents the layout structure
+A [`PacketLayer`] represents the layout
 of a specific protocol (such as [Tcp](crate::layer::tcp::Tcp)).
 
 Nata has [layer implementations](./layer/trait.PacketLayer.html#implementors)
@@ -28,10 +28,11 @@ let data: &[u8] = &hex!("feff200001000000010000000800");
 
 let (_rest, ether) = Ether::parse(data).unwrap();
 
+assert_eq!(ether.ether_type.get(), EtherType::IPv4);
 assert_eq!(Ether {
     src: MacAddress([0x00, 0x00, 0x01, 0x00, 0x00, 0x00]),
     dst: MacAddress([0xfe, 0xff, 0x20, 0x00, 0x01, 0x00]),
-    ether_type: EtherType::IPv4,
+    ether_type: ether.ether_type,
 }, ether);
 
 
@@ -43,8 +44,7 @@ assert_eq!(data, ether_bytes);
 
 Data sent over a network such as the Internet, are split up into packets.
 
-A [Packet](crate::packet::Packet) is defined as an ordered collection of
-[PacketLayer](crate::layer::PacketLayer)s.
+A [`Packet`] holds an ordered sequence of layers implementing [`PacketLayer`].
 
 ## Example
 
@@ -52,7 +52,7 @@ A [Packet](crate::packet::Packet) is defined as an ordered collection of
 
 use nata::prelude::*;
 
-let mut packet = Packet::builder()
+let packet = Packet::builder()
     .layer(Ether::default())
     .layer(Ipv4::default())
     .layer(Tcp::default())
@@ -60,8 +60,10 @@ let mut packet = Packet::builder()
     .build()
     .unwrap();
 
-// `bytes` updates length fields, offsets, and checksums before serializing.
-let _bytes = packet.bytes().unwrap();
+// The builder has already resolved automatic fields.
+let bytes = packet.to_bytes().unwrap();
+let composed = Ether::default() / Ipv4::default() / Tcp::default() / Raw::new(b"hello world");
+assert_eq!(bytes, composed.finalize_into_bytes().unwrap());
 
 ```
 
@@ -82,7 +84,7 @@ use nata::layer::{
     tcp::Tcp,
 };
 # use hexlit::hex;
-# use nata::layer::{LayerOwned, LayerError};
+# use nata::layer::LayerError;
 
 // My custom Http layer
 #[derive(Debug, Clone)]
@@ -90,10 +92,6 @@ struct Http {}
 
 impl PacketLayer for Http {
     // ...
-#     fn finalize(&mut self, prev: &[LayerOwned], _next: &[LayerOwned]) -> Result<(), LayerError> {
-#         Ok(())
-#     }
-#
 #     fn parse(input: &[u8]) -> Result<(&[u8], Self), LayerError>
 #     where
 #         Self: Sized,
@@ -119,12 +117,8 @@ assert_eq!("Ether / Ipv4 / Tcp / Http", packet.summary());
 
 # Interface
 
-An [Interface](crate::datalink::Interface) provides the circuitry necessary to perform I/O with packets.
-
-This could be reading/writing from/to a network interface, a pcap file, or other.
-
-See [here](crate::datalink) for more information.
-
+With the `std` feature, use `Interface` for live I/O and
+`datalink::pcapfile::PcapFile` for offline captures.
 
 ## Example
 
@@ -134,7 +128,7 @@ fn main() {
 use nata::{datalink::Interface, prelude::*};
 
 // Read from a live interface using the configured backend
-let mut int = Interface::open("lo").unwrap();
+let int = Interface::open("lo").unwrap();
 
 let (mut rx, mut _tx) = int.into_split();
 
@@ -160,14 +154,19 @@ extern crate std;
 pub mod layer;
 pub mod packet;
 
+#[cfg(feature = "std")]
+pub use datalink::{error::DataLinkError, Interface, InterfaceBuilder, PacketRead, PacketWrite};
+pub use layer::{Field, LayerError, Layers, PacketLayer};
+pub use packet::{Checksum, ChecksumStatus, Decoder, Packet, PacketBuilder, PacketError, Parser};
+
 /// Parse an Ethernet packet using the built-in layer bindings.
 pub fn parse(input: &[u8]) -> Result<packet::Packet, packet::PacketError> {
-    packet::PacketParser::new().parse::<layer::ether::Ether>(input)
+    packet::Parser::new().parse::<layer::ether::Ether>(input)
 }
 
 /// Parse an Ethernet packet, returning any unparsed trailing bytes.
 pub fn parse_partial(input: &[u8]) -> Result<(&[u8], packet::Packet), packet::PacketError> {
-    packet::PacketParser::new().parse_partial::<layer::ether::Ether>(input)
+    packet::Parser::new().parse_partial::<layer::ether::Ether>(input)
 }
 
 /// Convenient imports for packet construction, parsing, inspection, and I/O.
@@ -179,15 +178,15 @@ pub mod prelude {
         raw::Raw,
         tcp::{Tcp, TcpFlags, TcpOption},
         udp::Udp,
-        IntoLayer, LayerOwned, PacketLayer,
+        Field, LayerError, Layers, PacketLayer,
     };
     pub use crate::packet::{
-        IntoPacket, Packet, PacketBuilder, PacketError, PacketParser, PacketRef, Parser,
+        Checksum, ChecksumStatus, Decoder, IntoPacket, Packet, PacketBuilder, PacketError, Parser,
     };
     pub use crate::{parse, parse_partial};
 
     #[cfg(feature = "std")]
-    pub use crate::datalink::{Interface, PacketRead, PacketReadExt, PacketWrite};
+    pub use crate::datalink::{Interface, PacketRead, PacketWrite};
 }
 
 #[cfg(feature = "std")]

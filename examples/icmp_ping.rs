@@ -13,20 +13,20 @@ fn main() {
     let mut int = Interface::open(interface).unwrap();
     let mac_addr = int.mac_address().cloned().unwrap();
     println!("mac_addr: {:x?}", mac_addr);
-    let (mut rx, mut tx) = int.split();
+    let (rx, tx) = int.split();
 
     // Create a ICMP Echo Request packet
     let echo_request = Packet::builder()
         .layer(Ether {
             dst: MacAddress(hex!("ec086b507d58")), // Gateway mac
             src: mac_addr,
-            ether_type: EtherType::IPv4,
+            ether_type: EtherType::IPv4.into(),
         })
         .layer(Ipv4 {
             src: Ipv4Addr::from_str("192.168.1.106").unwrap().into(), // Src Ip
             dst: Ipv4Addr::from_str(ip_addr).unwrap().into(),
             ttl: 124,
-            protocol: IpProtocol::ICMP,
+            protocol: IpProtocol::ICMP.into(),
             identification: 0x3716,
             flags: 0b0100,
             ..Default::default()

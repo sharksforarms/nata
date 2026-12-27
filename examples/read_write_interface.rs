@@ -4,7 +4,7 @@ fn main() {
     // Read from interface
     let mut interface = Interface::open("lo").unwrap();
 
-    let (mut rx, mut tx) = interface.split();
+    let (rx, tx) = interface.split();
 
     for pkt in rx.try_iter() {
         let pkt = pkt.unwrap();

@@ -1,9 +1,5 @@
-//! Read packets from one PCAP file and write them to another.
-//!
-//! This exercises Nata's complete offline I/O path: each captured frame is
-//! decoded into typed layers, serialized again, and stored in a new PCAP file.
-
-use nata::datalink::{pcapfile::PcapFile, PacketReadExt, PacketWrite};
+//! Copy original PCAP records, including timestamps and truncated frames.
+use nata::datalink::pcapfile::PcapFile;
 use std::{env, fs, process};
 
 fn usage(program: &str) -> ! {
@@ -27,14 +23,15 @@ fn main() {
     }
 
     let mut reader = PcapFile::open(&input).expect("failed to open input PCAP");
-    let mut writer = PcapFile::create(&output).expect("failed to create output PCAP");
+    let mut writer = PcapFile::create_with_header(&output, reader.header())
+        .expect("failed to create output PCAP");
     let mut packet_count = 0;
 
-    for packet in reader.try_iter() {
-        let packet = packet.expect("failed to read input PCAP");
+    while let Some(record) = reader.next_record().expect("failed to read input PCAP") {
+        writer
+            .write_record(&record)
+            .expect("failed to write record");
         packet_count += 1;
-        println!("Packet {packet_count}: {packet:?}");
-        writer.send(packet).expect("failed to write packet");
     }
 
     println!("Wrote {packet_count} packets to {output}");

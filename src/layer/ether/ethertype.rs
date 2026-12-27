@@ -4,7 +4,7 @@ use deku::prelude::*;
 
 /// Ethernet type
 #[allow(clippy::upper_case_acronyms)]
-#[derive(Debug, Default, PartialEq, Clone, DekuRead, DekuWrite)]
+#[derive(Debug, Default, PartialEq, Clone, Copy, DekuRead, DekuWrite)]
 #[deku(
     id_type = "u16",
     ctx = "endian: deku::ctx::Endian",

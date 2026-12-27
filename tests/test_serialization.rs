@@ -1,0 +1,132 @@
+#![cfg(feature = "std")]
+
+use nata::prelude::*;
+use pnet::packet::{icmp, ipv4, ipv6, tcp, udp, Packet as _};
+
+fn stable_bytes(packet: &mut Packet) -> Vec<u8> {
+    packet.finalize().unwrap();
+    let bytes = packet.to_bytes().unwrap();
+    packet.finalize().unwrap();
+    assert_eq!(bytes, packet.to_bytes().unwrap());
+    assert_eq!(bytes, parse(&bytes).unwrap().into_bytes().unwrap());
+    bytes
+}
+
+fn checked_ipv4(frame: &[u8]) -> ipv4::Ipv4Packet<'_> {
+    let ip = ipv4::Ipv4Packet::new(&frame[14..]).unwrap();
+    assert_eq!(usize::from(ip.get_total_length()), frame.len() - 14);
+    assert_eq!(ip.get_checksum(), ipv4::checksum(&ip));
+    ip
+}
+
+#[test]
+fn udp_first_write_and_payload_change() {
+    let mut packet = Ether::default() / Ipv4::default() / Udp::new(40_000, 53) / Raw::new(b"hello");
+    for payload in [b"hello".as_slice(), b"longer"] {
+        packet.get_mut::<Raw>().unwrap().data = payload.to_vec();
+        let bytes = stable_bytes(&mut packet);
+        let ip = checked_ipv4(&bytes);
+        assert_eq!(ip.get_next_level_protocol().0, 17);
+        let udp = udp::UdpPacket::new(ip.payload()).unwrap();
+        assert_eq!(udp.payload(), payload);
+        assert_eq!(usize::from(udp.get_length()), 8 + payload.len());
+        assert_eq!(
+            udp.get_checksum(),
+            udp::ipv4_checksum(&udp, &ip.get_source(), &ip.get_destination())
+        );
+    }
+}
+
+#[test]
+fn tcp_padding_is_included_in_length_offset_and_checksum() {
+    let mut tcp = Tcp::default();
+    tcp.options.push(TcpOption::NOP);
+    let mut packet = Ether::default() / Ipv4::default() / tcp;
+    let bytes = stable_bytes(&mut packet);
+    let ip = checked_ipv4(&bytes);
+    assert_eq!(ip.get_total_length(), 44);
+    let tcp = tcp::TcpPacket::new(ip.payload()).unwrap();
+    assert_eq!(tcp.get_data_offset(), 6);
+    assert_eq!(
+        tcp.get_checksum(),
+        tcp::ipv4_checksum(&tcp, &ip.get_source(), &ip.get_destination())
+    );
+}
+
+#[test]
+fn inferred_ipv6_headers_and_checksum() {
+    let mut packet = Ether::default() / Ipv6::default() / Udp::new(1, 2);
+    let bytes = stable_bytes(&mut packet);
+    assert_eq!(&bytes[12..14], &[0x86, 0xdd]);
+    let ip = ipv6::Ipv6Packet::new(&bytes[14..]).unwrap();
+    assert_eq!(ip.get_version(), 6);
+    assert_eq!(ip.get_next_header().0, 17);
+    let udp = udp::UdpPacket::new(ip.payload()).unwrap();
+    assert_eq!(
+        udp.get_checksum(),
+        udp::ipv6_checksum(&udp, &ip.get_source(), &ip.get_destination())
+    );
+
+    let packet = Packet::builder()
+        .layer(Ipv6::default())
+        .layer(Tcp::default())
+        .build()
+        .unwrap();
+    assert_eq!(
+        packet.get::<Ipv6>().unwrap().next_header.get(),
+        IpProtocol::TCP
+    );
+}
+
+#[test]
+fn icmp_checksum_includes_appended_payload() {
+    let mut packet = Ether::default() / Ipv4::default() / Icmp4::default() / Raw::new(b"hello");
+    let bytes = stable_bytes(&mut packet);
+    let ip = checked_ipv4(&bytes);
+    assert_eq!(ip.get_next_level_protocol().0, 1);
+    let icmp = icmp::IcmpPacket::new(ip.payload()).unwrap();
+    assert_eq!(icmp.get_checksum(), icmp::checksum(&icmp));
+}
+
+#[test]
+fn protocol_overrides_survive_serialization() {
+    let packet = Ipv4::default().protocol(IpProtocol::ICMP) / Udp::default();
+    assert_eq!(packet.finalize_into_bytes().unwrap()[9], 1);
+    let mut packet = Ether::default() / Ipv6::default() / Tcp::default();
+    packet
+        .get_mut::<Ether>()
+        .unwrap()
+        .ether_type
+        .set(EtherType::IPv4);
+    packet
+        .get_mut::<Ipv6>()
+        .unwrap()
+        .next_header
+        .set(IpProtocol::IPV6NONXT);
+    let bytes = packet.finalize_into_bytes().unwrap();
+    assert_eq!(&bytes[12..14], &[8, 0]);
+    assert_eq!(bytes[20], 59);
+    let mut packet = Ipv4::default() / Udp::default();
+    packet
+        .get_mut::<Ipv4>()
+        .unwrap()
+        .protocol
+        .set(IpProtocol::TCP);
+    assert_eq!(packet.finalize_into_bytes().unwrap()[9], 6);
+}
+
+#[test]
+fn ipv4_options_are_padded_before_computing_lengths() {
+    use nata::layer::ip::ipv4::{Ipv4Option, Ipv4OptionClass, Ipv4OptionType};
+    let mut ip = Ipv4::default();
+    ip.options.push(Ipv4Option {
+        copied: 0,
+        class: Ipv4OptionClass::Control,
+        option: Ipv4OptionType::NOP,
+    });
+    let mut packet = Ether::default() / ip / Udp::default();
+    let bytes = stable_bytes(&mut packet);
+    let ip = checked_ipv4(&bytes);
+    assert_eq!(ip.get_header_length(), 6);
+    assert_eq!(ip.get_total_length(), 32);
+}

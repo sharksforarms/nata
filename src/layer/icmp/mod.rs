@@ -2,7 +2,8 @@
 ICMP layer
 */
 
-use crate::layer::{LayerError, LayerOwned, PacketLayer};
+use crate::layer::Field;
+use crate::layer::{LayerError, Layers, PacketLayer};
 use alloc::vec::Vec;
 use deku::prelude::*;
 
@@ -33,7 +34,7 @@ pub struct Icmp4 {
     /// ICMP Subtype
     pub code: u8,
     /// Checksum
-    pub checksum: u16,
+    pub checksum: Field<u16>,
     /// Message
     pub message: u32,
     /// Data
@@ -46,7 +47,7 @@ impl Default for Icmp4 {
         Icmp4 {
             icmp_type: IcmpType::EchoReply,
             code: 0,
-            checksum: 0,
+            checksum: Field::auto(0),
             message: 0,
             data: Vec::new(),
         }
@@ -54,6 +55,12 @@ impl Default for Icmp4 {
 }
 
 impl Icmp4 {
+    /// Override the checksum field, including with zero.
+    pub fn checksum(mut self, value: u16) -> Self {
+        self.checksum.set(value);
+        self
+    }
+
     /// Construct an ICMPv4 message of the supplied type.
     pub fn new(icmp_type: IcmpType) -> Self {
         Self {
@@ -92,8 +99,9 @@ impl Icmp4 {
 }
 
 impl PacketLayer for Icmp4 {
-    fn finalize(&mut self, _prev: &[LayerOwned], _next: &[LayerOwned]) -> Result<(), LayerError> {
-        let icmp_header = {
+    automatic_fields!(checksum);
+    fn finalize(&mut self, _prev: Layers<'_>, next: Layers<'_>) -> Result<(), LayerError> {
+        let mut icmp_header = {
             let mut data = PacketLayer::to_bytes(self)?;
 
             // Clear checksum bytes for calculation
@@ -103,7 +111,8 @@ impl PacketLayer for Icmp4 {
             data
         };
 
-        self.checksum = super::ip::checksum(&icmp_header);
+        icmp_header.extend(next.to_bytes()?);
+        self.checksum.resolve(super::ip::checksum(&icmp_header));
 
         Ok(())
     }
@@ -135,7 +144,7 @@ mod tests {
             Icmp4 {
                 icmp_type: IcmpType::EchoRequest,
                 code: 0,
-                checksum: 0x150d,
+                checksum: Field::captured(0x150d),
                 message: 0x5f560001,
                 data: hex!("028e0a6100000000acd90b0000000000101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f3031323334353637").to_vec(),
             },
@@ -155,7 +164,7 @@ mod tests {
             Icmp4 {
                 icmp_type: IcmpType::EchoReply,
                 code: 0,
-                checksum: 0,
+                checksum: Field::auto(0),
                 message: 0,
                 data: vec![],
             },
@@ -169,21 +178,21 @@ mod tests {
 
         let mut icmp = Icmp4::default();
 
-        icmp.finalize(&[], &[]).unwrap();
+        icmp.finalize(Layers(&[]), Layers(&[])).unwrap();
 
-        assert_eq!(expected_checksum, icmp.checksum);
+        assert_eq!(expected_checksum, icmp.checksum.get());
     }
 
     #[test]
     fn test_icmp_finalize() {
         let mut icmp = Icmp4::default();
-        assert_eq!(0, icmp.checksum);
+        assert_eq!(0, icmp.checksum.get());
 
-        icmp.finalize(&[], &[]).unwrap();
+        icmp.finalize(Layers(&[]), Layers(&[])).unwrap();
 
         // Only these fields should change during a finalize
         let expected_icmp = Icmp4 {
-            checksum: 0xFFFF,
+            checksum: Field::computed(0xFFFF),
             ..Default::default()
         };
 

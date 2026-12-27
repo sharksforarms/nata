@@ -3,7 +3,7 @@ use nata::layer::ether::Ether;
 use nata::layer::ip::Ipv4;
 use nata::layer::tcp::Tcp;
 use nata::layer::LayerError;
-use nata::layer::{LayerOwned, PacketLayer};
+use nata::layer::PacketLayer;
 use nata::packet::Parser;
 use std::vec::Vec;
 
@@ -13,10 +13,6 @@ struct Http {
 }
 
 impl PacketLayer for Http {
-    fn finalize(&mut self, _prev: &[LayerOwned], _next: &[LayerOwned]) -> Result<(), LayerError> {
-        Ok(())
-    }
-
     fn parse(input: &[u8]) -> Result<(&[u8], Self), LayerError>
     where
         Self: Sized,

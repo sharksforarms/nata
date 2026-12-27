@@ -42,3 +42,9 @@ name = "fuzz_tcp"
 path = "fuzz_targets/fuzz_tcp.rs"
 test = false
 doc = false
+
+[[bin]]
+name = "fuzz_packet"
+path = "fuzz_targets/fuzz_packet.rs"
+test = false
+doc = false

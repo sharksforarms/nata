@@ -5,7 +5,7 @@ use std::fmt::Write as _;
 
 use nata::{
     layer::{ether::Ether, raw::Raw},
-    packet::{Packet, PacketError, PacketParser},
+    packet::{Packet, PacketError, Parser},
 };
 use pcap_file::{pcap::PcapParser, DataLink};
 use wasm_bindgen::prelude::*;
@@ -28,7 +28,7 @@ pub fn set_panic_hook() {
 static ALLOC: wee_alloc::WeeAlloc = wee_alloc::WeeAlloc::INIT;
 
 fn parse_captured_packet<'a>(
-    parser: &PacketParser,
+    parser: &Parser,
     datalink: DataLink,
     input: &'a [u8],
 ) -> Result<(&'a [u8], Packet), PacketError> {
@@ -50,7 +50,7 @@ fn read_packets_debug(input: &[u8]) -> Result<String, String> {
     let (mut remaining, pcap_parser) =
         PcapParser::new(input).map_err(|error| format!("Invalid PCAP header: {error}"))?;
     let header = pcap_parser.header();
-    let packet_parser = PacketParser::new();
+    let packet_parser = Parser::new();
     let mut output = String::new();
     let mut packet_count = 0;
 

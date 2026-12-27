@@ -34,7 +34,7 @@ pub fn inspect_udp_frame(frame: &[u8]) -> Option<UdpSummary> {
 
 /// Construct and inspect a packet using only Nata's `no_std` APIs.
 pub fn build_and_inspect_udp() -> Option<UdpSummary> {
-    let mut packet = Packet::builder()
+    let packet = Packet::builder()
         .layer(Ether::new(
             MacAddress::new([0x02, 0, 0, 0, 0, 1]),
             MacAddress::new([0x02, 0, 0, 0, 0, 2]),
@@ -48,7 +48,7 @@ pub fn build_and_inspect_udp() -> Option<UdpSummary> {
         .build()
         .ok()?;
 
-    inspect_udp_frame(&packet.bytes().ok()?)
+    inspect_udp_frame(&packet.to_bytes().ok()?)
 }
 
 #[cfg(test)]

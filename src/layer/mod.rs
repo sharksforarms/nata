@@ -11,6 +11,35 @@ symmetric serialization and deserialization of layers.
 use alloc::{boxed::Box, vec::Vec};
 use core::any::Any;
 
+mod field;
+pub use field::Field;
+
+// Register the fields controlled by Packet::finalize for each built-in layer.
+macro_rules! automatic_fields {
+    ($($field:ident),+) => {
+        fn pending_field(&self) -> Option<&'static str> {
+            $(
+                if self.$field.pending() {
+                    return Some(stringify!($field));
+                }
+            )+
+            None
+        }
+
+        fn enable_auto_fields(&mut self) {
+            $(self.$field.edit();)+
+        }
+
+        fn invalidate(&mut self) {
+            $(
+                if self.$field.is_auto() {
+                    self.$field.reset();
+                }
+            )+
+        }
+    }
+}
+
 pub mod error;
 pub(crate) mod utils;
 pub use error::LayerError;
@@ -23,7 +52,7 @@ pub mod tcp;
 pub mod udp;
 
 #[doc(hidden)]
-pub trait AsAny {
+pub trait AsAny: Any {
     fn as_any(&self) -> &dyn Any;
     fn as_any_mut(&mut self) -> &mut dyn Any;
 }
@@ -40,20 +69,67 @@ impl<T: Any> AsAny for T {
     }
 }
 
+/// Read-only neighboring layers supplied to a custom finalizer.
+#[derive(Clone, Copy)]
+pub struct Layers<'a>(pub(crate) &'a [LayerOwned]);
+
+impl<'a> Layers<'a> {
+    /// Number of adjacent layers in this view.
+    pub fn len(self) -> usize {
+        self.0.len()
+    }
+    /// Whether there are no layers.
+    pub fn is_empty(self) -> bool {
+        self.0.is_empty()
+    }
+    /// Visit layers in wire order.
+    pub fn iter(self) -> impl DoubleEndedIterator<Item = &'a dyn PacketLayer> {
+        self.0.iter().map(|layer| layer.as_ref())
+    }
+    /// Last layer in wire order.
+    pub fn last(self) -> Option<&'a dyn PacketLayer> {
+        self.iter().next_back()
+    }
+    /// First layer of the requested type.
+    pub fn get<T: PacketLayer>(self) -> Option<&'a T> {
+        self.iter().find_map(|l| l.as_any().downcast_ref())
+    }
+    /// Combined length of all layers.
+    pub fn encoded_len(self) -> Result<usize, LayerError> {
+        utils::length_of_layers(self.0)
+    }
+    /// Serialize these layers in wire order.
+    pub fn to_bytes(self) -> Result<Vec<u8>, LayerError> {
+        utils::layers_to_bytes(self.0)
+    }
+}
+
 /// A packet layer that can be parsed, finalized, and serialized.
 ///
 /// New layers only need to implement this trait. Because packets are
 /// cloneable, implementors must also be `Clone` (or provide a
 /// [`LayerClone`] implementation).
-pub trait PacketLayer: core::fmt::Debug + AsAny + LayerClone {
-    /// Finalize a layer
+pub trait PacketLayer: core::fmt::Debug + AsAny + LayerClone + Send + Sync + 'static {
+    /// First unresolved field, if this layer needs finalization.
+    fn pending_field(&self) -> Option<&'static str> {
+        None
+    }
+    /// Allow recalculation of captured fields, preserving user overrides.
+    fn enable_auto_fields(&mut self) {}
+    /// Mark calculated fields stale after editing a packet.
+    fn invalidate(&mut self) {}
+
+    /// Finalize a layer. Packets finalize from the payload outward, so all
+    /// layers in `next` have already been finalized.
     ///
     /// Previous and next layers are passed as arguments to update fields in relation to previous
     /// and next layers.
     ///
     /// This can be used to update inter-dependant fields such as
     /// checksums, lengths, etc.
-    fn finalize(&mut self, prev: &[LayerOwned], next: &[LayerOwned]) -> Result<(), LayerError>;
+    fn finalize(&mut self, _prev: Layers<'_>, _next: Layers<'_>) -> Result<(), LayerError> {
+        Ok(())
+    }
 
     /// Parse a layer from bytes
     ///
@@ -62,18 +138,14 @@ pub trait PacketLayer: core::fmt::Debug + AsAny + LayerClone {
     where
         Self: Sized;
 
-    /// Parse a layer from bytes
-    ///
-    /// Returns the remaining un-parsed data and a boxed [`PacketLayer`].
-    fn parse_layer(input: &[u8]) -> Result<(&[u8], Box<dyn PacketLayer>), LayerError>
-    where
-        Self: 'static + Sized,
-    {
-        Self::parse(input).map(|(rest, layer)| (rest, Box::new(layer) as Box<dyn PacketLayer>))
-    }
-
     /// Serialize the layer to bytes
     fn to_bytes(&self) -> Result<Vec<u8>, LayerError>;
+
+    /// Append the layer to an existing buffer. Override to avoid a temporary allocation.
+    fn encode_into(&self, buffer: &mut Vec<u8>) -> Result<(), LayerError> {
+        buffer.extend(self.to_bytes()?);
+        Ok(())
+    }
 
     /// Return a short display name for this layer.
     fn name(&self) -> &'static str {
@@ -89,7 +161,7 @@ pub trait PacketLayer: core::fmt::Debug + AsAny + LayerClone {
     ///
     /// Implement this method if there's a more efficient way of
     /// retrieving the serialized length (for example if it's a static length)
-    fn length(&self) -> Result<usize, LayerError> {
+    fn encoded_len(&self) -> Result<usize, LayerError> {
         Ok(self.to_bytes()?.len())
     }
 }

@@ -12,81 +12,9 @@ mod bindings;
 pub mod error;
 pub use error::PacketError;
 
-/// A read-only view of an existing packet.
-///
-/// `PacketRef` borrows the packet's layers and provides the same typed lookup
-/// helpers as [`Packet`], without cloning or exposing the layer storage.
-#[derive(Clone, Copy)]
-pub struct PacketRef<'a> {
-    layers: &'a [LayerOwned],
-}
-
-impl<'a> PacketRef<'a> {
-    /// Create a view borrowed from a packet.
-    pub fn from_packet(packet: &'a Packet) -> Self {
-        Self {
-            layers: &packet.layers,
-        }
-    }
-
-    /// Return the number of layers in the packet.
-    pub fn len(&self) -> usize {
-        self.layers.len()
-    }
-
-    /// Return whether the packet contains no layers.
-    pub fn is_empty(&self) -> bool {
-        self.layers.is_empty()
-    }
-
-    /// Iterate over the packet's layers.
-    pub fn iter(&self) -> impl Iterator<Item = &'a dyn PacketLayer> {
-        self.layers.iter().map(|layer| layer.as_ref())
-    }
-
-    /// Return the first layer of type `T`.
-    pub fn get<T: PacketLayer + 'static>(&self) -> Option<&'a T> {
-        self.layers
-            .iter()
-            .find_map(|layer| layer.as_any().downcast_ref::<T>())
-    }
-
-    /// Return all layers of type `T`.
-    pub fn get_all<T: PacketLayer + 'static>(&self) -> impl Iterator<Item = &'a T> {
-        self.layers
-            .iter()
-            .filter_map(|layer| layer.as_any().downcast_ref::<T>())
-    }
-
-    /// Return whether the packet contains a layer of type `T`.
-    pub fn has<T: PacketLayer + 'static>(&self) -> bool {
-        self.get::<T>().is_some()
-    }
-
-    /// Return a compact, slash-separated layer summary.
-    pub fn summary(&self) -> String {
-        let mut summary = String::new();
-        for (index, layer) in self.iter().enumerate() {
-            if index != 0 {
-                summary.push_str(" / ");
-            }
-            summary.push_str(layer.name());
-        }
-        summary
-    }
-}
-
-impl<'a> From<&'a Packet> for PacketRef<'a> {
-    fn from(packet: &'a Packet) -> Self {
-        Self::from_packet(packet)
-    }
-}
-
-impl fmt::Display for PacketRef<'_> {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str(&self.summary())
-    }
-}
+use crate::layer::{raw::Raw, Layers};
+mod validation;
+pub use validation::{Checksum, ChecksumStatus};
 
 /// A packet is an ordered collection of [`PacketLayer`]s.
 #[derive(Debug, Default, Clone)]
@@ -116,27 +44,112 @@ impl Packet {
         Self { layers }
     }
 
-    /// Append a layer to the packet.
+    /// Number of layers, including any terminal raw payload.
+    pub fn len(&self) -> usize {
+        self.layers.len()
+    }
+
+    /// Whether this packet has no layers.
+    pub fn is_empty(&self) -> bool {
+        self.layers.is_empty()
+    }
+
+    /// Append a layer. Resolve automatic fields with [`Self::finalize`].
     pub fn push<L: IntoLayer>(&mut self, layer: L) -> &mut Self {
+        self.invalidate();
         self.layers.push(layer.into_layer());
         self
     }
 
-    fn finalize(&mut self) -> Result<(), PacketError> {
-        for i in 0..self.layers.len() {
-            let (prev, rest) = self.layers.split_at_mut(i);
-            let (current, next) = rest.split_at_mut(1);
-
-            let layer = current.first_mut().expect("dev error: should never panic");
-            layer.finalize(prev, next)?;
+    /// Insert before index, or append at len(). Invalid indices leave the packet intact.
+    pub fn insert(&mut self, index: usize, layer: impl IntoLayer) -> Result<(), PacketError> {
+        if index > self.len() {
+            return Err(PacketError::InvalidIndex(index));
         }
-
+        self.invalidate();
+        self.layers.insert(index, layer.into_layer());
         Ok(())
     }
 
-    /// Borrow this packet through a [`PacketRef`].
-    pub fn as_ref(&self) -> PacketRef<'_> {
-        PacketRef::from_packet(self)
+    /// Replace one layer and return the previous layer.
+    pub fn replace(
+        &mut self,
+        index: usize,
+        layer: impl IntoLayer,
+    ) -> Result<LayerOwned, PacketError> {
+        if index >= self.len() {
+            return Err(PacketError::InvalidIndex(index));
+        }
+        let old = core::mem::replace(&mut self.layers[index], layer.into_layer());
+        self.invalidate();
+        Ok(old)
+    }
+
+    /// Remove the first matching layer and return it.
+    pub fn remove<T: PacketLayer>(&mut self) -> Option<T> {
+        let index = self
+            .layers
+            .iter()
+            .position(|layer| layer.as_any().is::<T>())?;
+        let old: Box<dyn core::any::Any> = self.layers.remove(index);
+        self.invalidate();
+        old.downcast::<T>().ok().map(|value| *value)
+    }
+
+    /// Borrow a terminal Raw payload, if present.
+    pub fn payload(&self) -> Option<&[u8]> {
+        self.layers
+            .last()?
+            .as_any()
+            .downcast_ref::<Raw>()
+            .map(Raw::payload)
+    }
+
+    /// Replace a terminal Raw payload or append one without discarding decoded layers.
+    pub fn set_payload(&mut self, payload: impl AsRef<[u8]>) -> &mut Self {
+        if self.payload().is_some() {
+            self.layers.pop();
+        }
+        self.push(Raw::new(payload))
+    }
+
+    fn invalidate(&mut self) {
+        for layer in &mut self.layers {
+            layer.invalidate();
+        }
+    }
+
+    /// Recalculate captured fields on the next finalization, except for user overrides.
+    pub fn enable_auto_fields(&mut self) -> &mut Self {
+        for layer in &mut self.layers {
+            layer.enable_auto_fields();
+        }
+        self
+    }
+
+    /// Infer protocol identifiers, then finalize from the payload outward.
+    pub fn finalize(&mut self) -> Result<(), PacketError> {
+        for i in 0..self.len() {
+            let (prev, next) = self.layers.split_at_mut(i + 1);
+            bindings::infer_protocol(prev[i].as_mut(), next.first().map(|l| l.as_ref()));
+        }
+        for i in (0..self.len()).rev() {
+            let (prev, rest) = self.layers.split_at_mut(i);
+            let (current, next) = rest.split_at_mut(1);
+            current[0].finalize(Layers(prev), Layers(next))?;
+            Self::check_ready(current[0].as_ref())?;
+        }
+        Ok(())
+    }
+
+    fn check_ready(layer: &dyn PacketLayer) -> Result<(), PacketError> {
+        if let Some(field) = layer.pending_field() {
+            return Err(PacketError::Unresolved {
+                layer: layer.name(),
+                field,
+            });
+        }
+        Ok(())
     }
 
     /// Iterate over the packet's layers without exposing the backing boxes.
@@ -151,11 +164,14 @@ impl Packet {
             .find_map(|layer| layer.as_any().downcast_ref::<T>())
     }
 
-    /// Return a mutable reference to the first layer of type `T`.
+    /// Borrow the first matching layer and mark automatic fields for recalculation.
     pub fn get_mut<T: PacketLayer + 'static>(&mut self) -> Option<&mut T> {
-        self.layers
-            .iter_mut()
-            .find_map(|layer| layer.as_any_mut().downcast_mut::<T>())
+        let index = self
+            .layers
+            .iter()
+            .position(|layer| layer.as_any().is::<T>())?;
+        self.invalidate();
+        self.layers[index].as_any_mut().downcast_mut::<T>()
     }
 
     /// Return all layers of type `T`.
@@ -170,24 +186,66 @@ impl Packet {
         self.get::<T>().is_some()
     }
 
+    /// Get the zero-based nth occurrence of a layer type.
+    pub fn get_nth<T: PacketLayer>(&self, n: usize) -> Option<&T> {
+        self.get_all::<T>().nth(n)
+    }
+
+    /// Mutably borrow all matching layers, invalidating calculated fields.
+    pub fn get_all_mut<T: PacketLayer>(&mut self) -> impl Iterator<Item = &mut T> {
+        self.invalidate();
+        self.layers
+            .iter_mut()
+            .filter_map(|layer| layer.as_any_mut().downcast_mut::<T>())
+    }
+
     /// Return a compact, slash-separated layer summary.
     pub fn summary(&self) -> String {
-        self.as_ref().summary()
+        let mut summary = String::new();
+        for (index, layer) in self.iter().enumerate() {
+            if index != 0 {
+                summary.push_str(" / ");
+            }
+            summary.push_str(layer.name());
+        }
+        summary
     }
 
-    /// Finalize the packet and serialize it to bytes.
-    pub fn bytes(&mut self) -> Result<Vec<u8>, PacketError> {
-        self.finalize()?;
-        self.serialize()
+    /// Size of the stored wire representation, in bytes.
+    pub fn encoded_len(&self) -> Result<usize, PacketError> {
+        self.iter().try_for_each(Self::check_ready)?;
+        Ok(crate::layer::utils::length_of_layers(&self.layers)?)
     }
 
-    /// Finalize the packet and serialize it, consuming the packet.
-    pub fn into_bytes(mut self) -> Result<Vec<u8>, PacketError> {
-        self.bytes()
-    }
-
-    fn serialize(&self) -> Result<Vec<u8>, PacketError> {
+    /// Encode stored fields exactly. Unresolved automatic fields are an error.
+    pub fn to_bytes(&self) -> Result<Vec<u8>, PacketError> {
+        self.iter().try_for_each(Self::check_ready)?;
         Ok(crate::layer::utils::layers_to_bytes(&self.layers)?)
+    }
+
+    /// Append stored fields without recalculation. On error, discard appended bytes.
+    pub fn encode_into(&self, buffer: &mut Vec<u8>) -> Result<(), PacketError> {
+        let start = buffer.len();
+        let result = self.iter().try_for_each(|layer| {
+            Self::check_ready(layer)?;
+            layer.encode_into(buffer)?;
+            Ok(())
+        });
+        if result.is_err() {
+            buffer.truncate(start);
+        }
+        result
+    }
+
+    /// Consume the packet and encode stored fields without recalculation.
+    pub fn into_bytes(self) -> Result<Vec<u8>, PacketError> {
+        self.to_bytes()
+    }
+
+    /// Resolve automatic fields and consume the packet.
+    pub fn finalize_into_bytes(mut self) -> Result<Vec<u8>, PacketError> {
+        self.finalize()?;
+        self.into_bytes()
     }
 }
 
@@ -212,8 +270,7 @@ impl PacketBuilder {
 
     /// Append a raw payload layer.
     pub fn payload<P: AsRef<[u8]>>(mut self, payload: P) -> Self {
-        self.packet
-            .push(crate::layer::raw::Raw::new(payload.as_ref()));
+        self.packet.push(Raw::new(payload));
         self
     }
 
@@ -246,13 +303,46 @@ impl<L: IntoLayer> Div<L> for Packet {
     }
 }
 
-type LayerBinding = Box<
-    dyn Fn(
-        &dyn PacketLayer,
-        &[u8],
-    )
-        -> Option<fn(&[u8]) -> Result<(&[u8], Box<dyn PacketLayer>), crate::layer::LayerError>>,
->;
+macro_rules! compose {
+    ($($ty:ty),+) => {$(
+        impl<L: IntoLayer> Div<L> for $ty {
+            type Output = Packet;
+            fn div(self, layer: L) -> Packet { self.into_packet() / layer }
+        }
+    )+}
+}
+use crate::layer::{
+    ether::Ether,
+    icmp::Icmp4,
+    ip::{Ipv4, Ipv6},
+    tcp::Tcp,
+    udp::Udp,
+};
+compose!(Ether, Ipv4, Ipv6, Tcp, Udp, Icmp4, Raw);
+
+type DecodeFn = fn(&[u8]) -> Result<(&[u8], LayerOwned), crate::LayerError>;
+
+/// A named decoder selected by a dynamic [`Parser::bind_layer`] callback.
+#[derive(Clone, Copy)]
+pub struct Decoder {
+    name: &'static str,
+    decode: DecodeFn,
+}
+
+impl Decoder {
+    /// Decode the next layer as `T`.
+    pub fn of<T: PacketLayer>() -> Self {
+        Self {
+            name: core::any::type_name::<T>()
+                .rsplit("::")
+                .next()
+                .unwrap_or("Layer"),
+            decode: |bytes| T::parse(bytes).map(|(rest, layer)| (rest, layer.into_layer())),
+        }
+    }
+}
+
+type LayerBinding = Box<dyn Fn(&dyn PacketLayer, &[u8]) -> Option<Decoder> + Send + Sync>;
 
 /**
 Parse a [Packet] given layer binding rules
@@ -263,24 +353,36 @@ given the current parsed layer and remaining data.
 Bindings are executed in reverse order. This allows clients to push new bindings to extend
 existing behaviour.
 */
-pub struct PacketParser {
+pub struct Parser {
     layer_bindings: HashMap<TypeId, Vec<LayerBinding>>,
+    max_layers: usize,
+    max_bytes: usize,
 }
 
-/// Short name for [`PacketParser`].
-pub type Parser = PacketParser;
-
-impl PacketParser {
+impl Parser {
     /// Create a packet parser with default bindings.
     pub fn new() -> Self {
-        PacketParser::default()
+        Parser::default()
     }
 
     /// Create a packet parser without any default bindings
     pub fn without_bindings() -> Self {
-        PacketParser {
+        Parser {
             layer_bindings: HashMap::new(),
+            max_layers: 64,
+            max_bytes: usize::MAX,
         }
+    }
+
+    /// Limit decoded layers, including the first header and payload (default 64).
+    pub fn max_layers(mut self, limit: usize) -> Self {
+        self.max_layers = limit;
+        self
+    }
+    /// Reject input slices above this byte count before parsing (unlimited by default).
+    pub fn max_bytes(mut self, limit: usize) -> Self {
+        self.max_bytes = limit;
+        self
     }
 
     /// Add a typed, chainable binding from one layer to another.
@@ -288,14 +390,17 @@ impl PacketParser {
     /// The predicate receives the current layer and the remaining input. If
     /// it returns `true`, `To` is parsed next. Bindings added later take
     /// precedence over earlier bindings for the same source layer.
-    pub fn bind<From, To>(mut self, predicate: impl 'static + Fn(&From, &[u8]) -> bool) -> Self
+    pub fn bind<From, To>(
+        mut self,
+        predicate: impl 'static + Send + Sync + Fn(&From, &[u8]) -> bool,
+    ) -> Self
     where
         From: PacketLayer + 'static,
         To: PacketLayer + 'static,
     {
         self.bind_layer(move |layer: &From, rest| {
             if predicate(layer, rest) {
-                Some(To::parse_layer)
+                Some(Decoder::of::<To>())
             } else {
                 None
             }
@@ -308,37 +413,24 @@ impl PacketParser {
     /// The callback receives the current typed layer and remaining input. It
     /// may return any layer parser, which is useful when one source layer can
     /// lead to multiple protocol types. For a fixed destination type, prefer
-    /// the chainable [`PacketParser::bind`] API.
+    /// the chainable [`Parser::bind`] API.
     pub fn bind_layer<LayerType: PacketLayer + 'static, F>(&mut self, f: F)
     where
-        F: 'static
-            + Fn(
-                &LayerType,
-                &[u8],
-            ) -> Option<
-                fn(&[u8]) -> Result<(&[u8], Box<dyn PacketLayer>), crate::layer::LayerError>,
-            >,
+        F: 'static + Send + Sync + Fn(&LayerType, &[u8]) -> Option<Decoder>,
     {
-        let tid = TypeId::of::<LayerType>();
-        let bindings = self.layer_bindings.entry(tid).or_default();
-        (*bindings).push(Box::new(
-            move |current_layer: &dyn PacketLayer, rest: &[u8]| -> _ {
-                // SAFETY: This callback is only to be called if the layer type is `LayerType` therefor we
-                // can safely unwrap here.
-                let l = current_layer
-                    .as_any()
-                    .downcast_ref::<LayerType>()
-                    .expect("dev error: This is always Some");
-                f(l, rest)
-            },
-        ));
+        self.layer_bindings
+            .entry(TypeId::of::<LayerType>())
+            .or_default()
+            .push(Box::new(move |layer, rest| {
+                f(layer.as_any().downcast_ref()?, rest)
+            }));
     }
 
     /// Parse a complete packet from bytes.
     ///
     /// This is the high-level, strict parsing entry point: it returns an error
     /// if the parser stops before consuming all input. Use
-    /// [`PacketParser::parse_partial`] when trailing bytes are expected.
+    /// [`Parser::parse_partial`] when trailing bytes are expected.
     pub fn parse<T: PacketLayer + 'static>(&self, input: &[u8]) -> Result<Packet, PacketError> {
         let (rest, packet) = self.parse_partial::<T>(input)?;
         if rest.is_empty() {
@@ -349,72 +441,54 @@ impl PacketParser {
     }
 
     /// Parse a packet, returning any unparsed trailing data.
-    ///
     pub fn parse_partial<'a, T: PacketLayer + 'static>(
         &self,
         input: &'a [u8],
     ) -> Result<(&'a [u8], Packet), PacketError> {
+        if input.len() > self.max_bytes {
+            return Err(PacketError::ByteLimit(self.max_bytes));
+        }
         let mut layers = vec![];
-
-        let (mut rest, layer) = T::parse(input)?;
-
-        let mut current_layer: Box<dyn PacketLayer> = Box::new(layer);
-
-        // Given the currently parsed layer:
-        //  - Lookup the layer bindings for the current layer
-        //  - Find the next layer parser by executing the bindings
-        //      - bindings are executed in reverse sequence
-        //      - if a binding returns a parser, it returns with that parser.
-        //        (this is to allow users to override some behaviour)
-        //  - Parse the next layer with the parser
-        //  - Next layer becomes current layer, loop
+        let mut rest = input;
+        let mut decoder = Decoder::of::<T>();
         loop {
-            if rest.is_empty() {
-                break;
+            if layers.len() >= self.max_layers {
+                return Err(PacketError::LayerLimit(self.max_layers));
             }
-
-            let tid = current_layer.as_any().type_id();
-            let callbacks = self.layer_bindings.get(&tid);
-
-            // Using the layer bindings, find the parser for the next layer
-            let next_layer_parser = if let Some(callbacks) = callbacks {
-                // labelled loop used here to break out early from for loop
-                #[allow(clippy::never_loop)]
-                'lbl: loop {
-                    // start from last inserted
-                    for cb in callbacks.iter().rev() {
-                        let parser = cb(current_layer.as_ref(), rest);
-
-                        if parser.is_some() {
-                            break 'lbl parser;
-                        }
-                    }
-
-                    break None;
-                }
-            } else {
+            let offset = input.len() - rest.len();
+            let (remaining, layer) =
+                (decoder.decode)(rest).map_err(|source| PacketError::Parse {
+                    layer: decoder.name,
+                    offset,
+                    source,
+                })?;
+            if remaining.len() >= rest.len() && !remaining.is_empty() {
+                return Err(PacketError::NoProgress(offset));
+            }
+            rest = remaining;
+            let next = if rest.is_empty() {
                 None
-            };
-
-            // Next layer becomes the current layer
-            if let Some(next_layer_parser) = next_layer_parser {
-                let (new_rest, next_layer) = next_layer_parser(rest)?;
-                rest = new_rest;
-
-                layers.push(current_layer);
-                current_layer = next_layer;
             } else {
-                break;
+                self.layer_bindings
+                    .get(&layer.as_any().type_id())
+                    .and_then(|callbacks| {
+                        callbacks
+                            .iter()
+                            .rev()
+                            .find_map(|callback| callback(layer.as_ref(), rest))
+                    })
+            };
+            layers.push(layer);
+            match next {
+                Some(next) => decoder = next,
+                None => break,
             }
         }
-
-        layers.push(current_layer);
-
         Ok((rest, Packet::from_boxed_layers(layers)))
     }
 }
 
-impl Default for PacketParser {
+impl Default for Parser {
     fn default() -> Self {
         bindings::create_packetparser()
     }
@@ -438,8 +512,8 @@ mod tests {
             impl PacketLayer for $name {
                 fn finalize(
                     &mut self,
-                    _prev: &[LayerOwned],
-                    _next: &[LayerOwned],
+                    _prev: Layers<'_>,
+                    _next: Layers<'_>,
                 ) -> Result<(), LayerError> {
                     Ok(())
                 }
@@ -468,7 +542,7 @@ mod tests {
     fn test_packet_owned_layers() {
         let mut packet = Packet::from_layer(Layer0::new());
         packet.push(Layer1::new());
-        assert_eq!(2, packet.as_ref().len());
+        assert_eq!(2, packet.len());
     }
 
     #[test]
@@ -514,11 +588,7 @@ mod tests {
         }
 
         impl PacketLayer for TestLayer {
-            fn finalize(
-                &mut self,
-                prev: &[LayerOwned],
-                next: &[LayerOwned],
-            ) -> Result<(), LayerError> {
+            fn finalize(&mut self, prev: Layers<'_>, next: Layers<'_>) -> Result<(), LayerError> {
                 assert_eq!(self.expected_num_prev, prev.len());
                 assert_eq!(self.expected_num_next, next.len());
                 self.count += 1;
@@ -556,10 +626,10 @@ mod tests {
 
     #[test]
     fn test_packet_parser_bind_layer() {
-        let mut pb = PacketParser::without_bindings();
+        let mut pb = Parser::without_bindings();
         assert_eq!(0, pb.layer_bindings.len());
 
-        pb.bind_layer(|_from: &Layer0, _rest| Some(Layer1::parse_layer));
+        pb.bind_layer(|_from: &Layer0, _rest| Some(Decoder::of::<Layer1>()));
         assert_eq!(1, pb.layer_bindings.len());
         assert_eq!(
             1,
@@ -569,7 +639,7 @@ mod tests {
                 .len()
         );
 
-        pb.bind_layer(|_from: &Layer0, _rest| Some(Layer1::parse_layer));
+        pb.bind_layer(|_from: &Layer0, _rest| Some(Decoder::of::<Layer1>()));
         assert_eq!(1, pb.layer_bindings.len());
         assert_eq!(
             2,
@@ -582,12 +652,12 @@ mod tests {
 
     #[test]
     fn test_packet_parser_bind_layer_rest() {
-        let mut pb = PacketParser::without_bindings();
+        let mut pb = Parser::without_bindings();
         assert_eq!(0, pb.layer_bindings.len());
 
         pb.bind_layer(|_from: &Layer0, rest| {
             assert_eq!(8, rest.len());
-            Some(Layer1::parse_layer)
+            Some(Decoder::of::<Layer1>())
         });
 
         assert_eq!(1, pb.layer_bindings.len());
@@ -597,24 +667,24 @@ mod tests {
 
     #[test]
     fn test_packet_parser_none() {
-        let mut pb = PacketParser::without_bindings();
+        let mut pb = Parser::without_bindings();
         assert_eq!(0, pb.layer_bindings.len());
 
         {
             pb.bind_layer(|_from: &Layer0, _rest| None);
 
             let (rest, packet) = pb.parse_partial::<Layer0>(b"layer0").unwrap();
-            let mut layers = packet.as_ref().iter();
+            let mut layers = packet.iter();
             assert!(rest.is_empty());
             assert!(layers.next().unwrap().as_any().is::<Layer0>());
             assert!(layers.next().is_none());
         }
 
         {
-            pb.bind_layer(|_from: &Layer0, _rest| Some(Layer1::parse_layer));
+            pb.bind_layer(|_from: &Layer0, _rest| Some(Decoder::of::<Layer1>()));
 
             let (rest, packet) = pb.parse_partial::<Layer0>(b"layer0layer1").unwrap();
-            let mut layers = packet.as_ref().iter();
+            let mut layers = packet.iter();
             assert!(rest.is_empty());
             assert!(layers.next().unwrap().as_any().is::<Layer0>());
             assert!(layers.next().unwrap().as_any().is::<Layer1>());
@@ -624,14 +694,14 @@ mod tests {
 
     #[test]
     fn test_packet_binding_order() {
-        let mut pb = PacketParser::without_bindings();
+        let mut pb = Parser::without_bindings();
         assert_eq!(0, pb.layer_bindings.len());
 
         {
-            pb.bind_layer(|_from: &Layer0, _rest| Some(Layer1::parse_layer));
+            pb.bind_layer(|_from: &Layer0, _rest| Some(Decoder::of::<Layer1>()));
 
             let (rest, packet) = pb.parse_partial::<Layer0>(b"layer0layer1").unwrap();
-            let mut layers = packet.as_ref().iter();
+            let mut layers = packet.iter();
             assert!(rest.is_empty());
             assert!(layers.next().unwrap().as_any().is::<Layer0>());
             assert!(layers.next().unwrap().as_any().is::<Layer1>());
@@ -639,10 +709,10 @@ mod tests {
         }
 
         {
-            pb.bind_layer(|_from: &Layer0, _rest| Some(Layer2::parse_layer));
+            pb.bind_layer(|_from: &Layer0, _rest| Some(Decoder::of::<Layer2>()));
 
             let (rest, packet) = pb.parse_partial::<Layer0>(b"layer0layer2").unwrap();
-            let mut layers = packet.as_ref().iter();
+            let mut layers = packet.iter();
             assert!(rest.is_empty());
             assert!(layers.next().unwrap().as_any().is::<Layer0>());
             assert!(layers.next().unwrap().as_any().is::<Layer2>());
@@ -681,13 +751,14 @@ mod tests {
         packet.get_mut::<Ipv4>().unwrap().ttl = 42;
         assert_eq!(42, packet.get::<Ipv4>().unwrap().ttl);
 
-        let packet_ref = packet.as_ref();
+        let packet_ref = &packet;
         assert_eq!(4, packet_ref.len());
         assert!(packet_ref.has::<Raw>());
         assert_eq!("Ether / Ipv4 / Udp / Raw", packet_ref.summary());
 
-        let bytes = packet.bytes().unwrap();
-        let parsed = PacketParser::new()
+        packet.finalize().unwrap();
+        let bytes = packet.to_bytes().unwrap();
+        let parsed = Parser::new()
             .parse::<crate::layer::ether::Ether>(&bytes)
             .unwrap();
         assert_eq!(b"hello", parsed.get::<Raw>().unwrap().payload());
@@ -709,16 +780,18 @@ mod tests {
             / Raw::new(b"payload");
 
         assert_eq!("Ether / Ipv4 / Udp / Raw", packet.summary());
-        assert!(!packet.bytes().unwrap().is_empty());
+        packet.finalize().unwrap();
+        let bytes = packet.to_bytes().unwrap();
+        assert_eq!(packet.summary(), crate::parse(&bytes).unwrap().summary());
     }
 
     #[test]
     fn test_parser_typed_binding_and_strict_parse() {
-        let parser = PacketParser::without_bindings().bind::<Layer0, Layer1>(|_, _| true);
+        let parser = Parser::without_bindings().bind::<Layer0, Layer1>(|_, _| true);
         let packet = parser.parse::<Layer0>(b"layer0layer1").unwrap();
         assert_eq!("Layer0 / Layer1", packet.summary());
 
-        let error = PacketParser::without_bindings()
+        let error = Parser::without_bindings()
             .parse::<Layer0>(b"layer0tail")
             .unwrap_err();
         assert_eq!(PacketError::TrailingData(4), error);

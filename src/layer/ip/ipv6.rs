@@ -5,7 +5,8 @@
 */
 
 use super::IpProtocol;
-use crate::layer::{LayerError, LayerOwned, PacketLayer};
+use crate::layer::Field;
+use crate::layer::{LayerError, Layers, PacketLayer};
 use alloc::{string::ToString, vec::Vec};
 use core::{convert::TryFrom, net::Ipv6Addr};
 use deku::prelude::*;
@@ -55,9 +56,9 @@ pub struct Ipv6 {
     #[deku(bits = "20")]
     pub label: u32,
     /// Payload Length
-    pub length: u16,
+    pub length: Field<u16>,
     /// Next Header
-    pub next_header: IpProtocol,
+    pub next_header: Field<IpProtocol>,
     /// Hop Limit
     pub hop_limit: u8,
     /// Source IP Address
@@ -69,12 +70,12 @@ pub struct Ipv6 {
 impl Default for Ipv6 {
     fn default() -> Self {
         Ipv6 {
-            version: 0,
+            version: 6,
             ds: 0,
             ecn: 0,
             label: 0,
-            length: 0,
-            next_header: IpProtocol::IPV6NONXT,
+            length: Field::auto(0),
+            next_header: Field::auto(IpProtocol::IPV6NONXT),
             hop_limit: 0,
             src: 0xff000000000000000000000000000000,
             dst: 0xff000000000000000000000000000000,
@@ -83,6 +84,12 @@ impl Default for Ipv6 {
 }
 
 impl Ipv6 {
+    /// Override the length field, including with zero.
+    pub fn length(mut self, value: u16) -> Self {
+        self.length.set(value);
+        self
+    }
+
     /// Construct an IPv6 header with the supplied addresses and packet-safe
     /// defaults for crafting.
     pub fn new(src: Ipv6Addr, dst: Ipv6Addr) -> Self {
@@ -113,20 +120,20 @@ impl Ipv6 {
 
     /// Set the next-header protocol field.
     pub fn next_header(mut self, next_header: IpProtocol) -> Self {
-        self.next_header = next_header;
+        self.next_header.set(next_header);
         self
     }
 }
 
 impl PacketLayer for Ipv6 {
-    fn finalize(&mut self, _prev: &[LayerOwned], next: &[LayerOwned]) -> Result<(), LayerError> {
+    automatic_fields!(next_header, length);
+    fn finalize(&mut self, _prev: Layers<'_>, next: Layers<'_>) -> Result<(), LayerError> {
         // Update length field
-        self.length =
-            u16::try_from(crate::layer::utils::length_of_layers(next)?).map_err(|_e| {
+        self.length
+            .resolve(u16::try_from(next.encoded_len()?).map_err(|_e| {
                 LayerError::Finalize("Could not convert layer length to u16".to_string())
-            })?;
+            })?);
 
-        // TODO: Update next header?
         Ok(())
     }
 
@@ -147,6 +154,7 @@ impl PacketLayer for Ipv6 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::layer::LayerOwned;
     use crate::layer::{LayerError, PacketLayer};
     use alloc::boxed::Box;
     use hexlit::hex;
@@ -169,8 +177,8 @@ mod tests {
             impl PacketLayer for $name {
                 fn finalize(
                     &mut self,
-                    _prev: &[LayerOwned],
-                    _next: &[LayerOwned],
+                    _prev: Layers<'_>,
+                    _next: Layers<'_>,
                 ) -> Result<(), LayerError> {
                     unimplemented!()
                 }
@@ -200,8 +208,8 @@ mod tests {
                 ds: 0,
                 ecn: 0,
                 label: 0,
-                length: 296,
-                next_header: IpProtocol::PIM,
+                length: Field::captured(296),
+                next_header: Field::captured(IpProtocol::PIM),
                 hop_limit: 64,
                 src: 0x3ffe802000000001026097fffe0769ea,
                 dst: 0x3ffe050100001c010200f8fffe03d9c0,
@@ -217,12 +225,12 @@ mod tests {
     fn test_ipv6_default() {
         assert_eq!(
             Ipv6 {
-                version: 0,
+                version: 6,
                 ds: 0,
                 ecn: 0,
                 label: 0,
-                length: 0,
-                next_header: IpProtocol::IPV6NONXT,
+                length: Field::auto(0),
+                next_header: Field::auto(IpProtocol::IPV6NONXT),
                 hop_limit: 0,
                 src: 0xff000000000000000000000000000000,
                 dst: 0xff000000000000000000000000000000,
@@ -239,25 +247,25 @@ mod tests {
     )]
     fn test_ipv6_finalize_length(expected_length: u16, layers: &[LayerOwned]) {
         let mut ipv6 = Ipv6::default();
-        assert_eq!(0, ipv6.length);
+        assert_eq!(0, ipv6.length.get());
 
         // Finalize should update the length
-        ipv6.finalize(&[], layers).unwrap();
+        ipv6.finalize(Layers(&[]), Layers(layers)).unwrap();
 
-        assert_eq!(expected_length, ipv6.length);
+        assert_eq!(expected_length, ipv6.length.get());
     }
 
     #[test]
     fn test_ipv6_finalize() {
         let mut ipv6 = Ipv6::default();
-        assert_eq!(0, ipv6.length);
+        assert_eq!(0, ipv6.length.get());
 
-        ipv6.finalize(&[Layer100::boxed()], &[Layer100::boxed()])
+        ipv6.finalize(Layers(&[Layer100::boxed()]), Layers(&[Layer100::boxed()]))
             .unwrap();
 
         // Only these fields should change during a finalize
         let expected_ipv6 = Ipv6 {
-            length: 100,
+            length: Field::computed(100),
             ..Default::default()
         };
         assert_eq!(expected_ipv6, ipv6);
