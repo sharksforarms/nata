@@ -130,3 +130,33 @@ fn ipv4_options_are_padded_before_computing_lengths() {
     assert_eq!(ip.get_header_length(), 6);
     assert_eq!(ip.get_total_length(), 32);
 }
+
+#[test]
+fn sack_length_must_match_the_encoded_blocks() {
+    use nata::layer::tcp::SAckData;
+    let blocks = vec![SAckData { begin: 1, end: 2 }, SAckData { begin: 3, end: 4 }];
+    let make = |length, value| {
+        let mut tcp = Tcp::default();
+        tcp.options.push(TcpOption::SAck { length, value });
+        Ether::default() / Ipv4::default() / tcp
+    };
+
+    let mut packet = make(18, blocks.clone());
+    let bytes = stable_bytes(&mut packet);
+    packet.validate().unwrap();
+    assert_eq!(&bytes[54..56], &[5, 18]);
+
+    for mut bad in [make(10, blocks.clone()), make(26, blocks), make(10, vec![])] {
+        assert!(bad.finalize().is_err());
+    }
+
+    // Editing captured options must also be checked on exact encoding.
+    let mut parsed = parse(&bytes).unwrap();
+    if let TcpOption::SAck { length, .. } = &mut parsed.get_mut::<Tcp>().unwrap().options[0] {
+        *length = 10;
+    } else {
+        panic!("expected SACK");
+    }
+    assert!(parsed.validate().is_err());
+    assert!(parsed.to_bytes().is_err());
+}

@@ -58,7 +58,10 @@ pub enum TcpOption {
         )?}")]
         #[deku(assert = "*length >= 10 && (*length - 2) % 8 == 0")]
         length: u8,
-        #[deku(count = "(*length - 2) / 8")]
+        #[deku(
+            count = "(*length - 2) / 8",
+            assert = "value.len() == usize::from((*length - 2) / 8)"
+        )]
         value: Vec<SAckData>,
     },
     #[deku(id = "0x08")]
