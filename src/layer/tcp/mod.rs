@@ -351,9 +351,19 @@ impl PacketLayer for Tcp {
     where
         Self: Sized,
     {
-        let ((rest, bit_offset), tcp) = Tcp::from_bytes((input, 0))?;
-        debug_assert_eq!(0, bit_offset);
-        Ok((rest, tcp))
+        // Keep malformed option lengths from reading through the data offset.
+        let words = input
+            .get(12)
+            .ok_or_else(|| LayerError::Incomplete(20 - input.len()))?
+            >> 4;
+        let header_len = usize::from(words) * 4;
+        if header_len < 20 {
+            return Err(LayerError::InvalidLength);
+        }
+        let (header, payload) = input
+            .split_at_checked(header_len)
+            .ok_or_else(|| LayerError::Incomplete(header_len - input.len()))?;
+        Ok((payload, Tcp::try_from(header)?))
     }
 
     fn to_bytes(&self) -> Result<Vec<u8>, LayerError> {
@@ -471,6 +481,16 @@ mod tests {
 
         let ret_write = PacketLayer::to_bytes(&ret_read).unwrap();
         assert_eq!(input.to_vec(), ret_write);
+    }
+
+    #[test]
+    fn unknown_option_cannot_extend_past_tcp_header() {
+        let mut bytes = hex!("0d2c005038affe14114c618c600225bca95800002204abcddeadbeef");
+        let (payload, tcp) = Tcp::parse(&bytes).unwrap();
+        assert_eq!(payload, &bytes[24..]);
+        assert_eq!(PacketLayer::to_bytes(&tcp).unwrap(), bytes[..24]);
+        bytes[21] = 8;
+        assert!(Tcp::parse(&bytes).is_err());
     }
 
     #[test]

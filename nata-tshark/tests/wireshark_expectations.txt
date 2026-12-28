@@ -2081,7 +2081,7 @@ tcp_coverage.pcapng.gz xfail
 tcp_robustness.pcap.gz xfail
 tcpcl_alp.pcap.gz xfail
 tcpcl_coverage.pcapng.gz pass
-tcpfp/fp_tcp_android13.pcapng xfail
+tcpfp/fp_tcp_android13.pcapng pass
 tcpfp/fp_tcp_android16.pcapng pass
 tcpfp/fp_tcp_freebsd15.pcap pass
 tcpfp/fp_tcp_iOS15_iPhone.pcapng pass

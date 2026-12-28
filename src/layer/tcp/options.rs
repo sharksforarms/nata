@@ -67,6 +67,18 @@ pub enum TcpOption {
         length: u8,
         value: TimestampData,
     },
+    /// An unrecognized option, including its original kind and body.
+    #[deku(id_pat = "_")]
+    Unknown {
+        kind: u8,
+        #[deku(assert = "*length >= 2", update = "u8::try_from(value.len() + 2)?")]
+        length: u8,
+        #[deku(
+            count = "*length - 2",
+            assert = "value.len() + 2 == usize::from(*length)"
+        )]
+        value: Vec<u8>,
+    },
 }
 
 #[cfg(test)]
@@ -74,6 +86,18 @@ mod tests {
     use super::*;
     use hexlit::hex;
     use rstest::rstest;
+
+    #[test]
+    fn unknown_options_preserve_bytes_and_respect_lengths() {
+        for bytes in [&hex!("2202")[..], &hex!("1e04abcd"), &hex!("060601020304")] {
+            let (rest, option) = TcpOption::from_bytes((bytes, 0)).unwrap();
+            assert_eq!(rest, (&[][..], 0));
+            assert_eq!(option.to_bytes().unwrap(), bytes);
+        }
+        for bytes in [&hex!("2200")[..], &hex!("2201"), &hex!("2204aa")] {
+            assert!(TcpOption::from_bytes((bytes, 0)).is_err());
+        }
+    }
 
     #[test]
     fn rejects_malformed_option_lengths() {
