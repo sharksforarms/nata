@@ -355,13 +355,14 @@ macro_rules! compose {
     )+}
 }
 use crate::layer::{
+    capture::{LinuxSll, LinuxSll2, Loopback},
     ether::Ether,
     icmp::Icmp4,
     ip::{Ipv4, Ipv6},
     tcp::Tcp,
     udp::Udp,
 };
-compose!(Ether, Ipv4, Ipv6, Tcp, Udp, Icmp4, Raw, Padding);
+compose!(LinuxSll, LinuxSll2, Loopback, Ether, Ipv4, Ipv6, Tcp, Udp, Icmp4, Raw, Padding);
 
 type DecodeFn = fn(&[u8]) -> Result<(&[u8], LayerOwned), crate::LayerError>;
 

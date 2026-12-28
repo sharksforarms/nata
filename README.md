@@ -193,6 +193,7 @@ allocator. See the `example_no_std` fixture.
 ## Built-in layers
 
 - Ethernet II (`Ether`, `EtherType`, `MacAddress`)
+- Linux cooked capture (`LinuxSll`, `LinuxSll2`) and BSD NULL/LOOP (`Loopback`)
 - IPv4 (`Ipv4`, `IpProtocol`, `Ipv4Option`)
 - IPv6 (`Ipv6`, `IpProtocol`)
 - ICMPv4 (`Icmp4`, `IcmpType`)

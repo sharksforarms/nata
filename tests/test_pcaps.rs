@@ -237,3 +237,43 @@ fn ip_capture_records_decode_using_the_declared_link_type() {
         }
     }
 }
+
+#[test]
+fn cooked_and_loopback_frames_keep_their_headers() {
+    use nata::{datalink::pcapfile::CapturePacket, prelude::*};
+    let mut sll = vec![0; 16];
+    sll[14..].copy_from_slice(&0x0800u16.to_be_bytes());
+    let mut sll2 = vec![0; 20];
+    sll2[..2].copy_from_slice(&0x86ddu16.to_be_bytes());
+    for (link_type, mut data, v6) in [
+        (DataLink::LINUX_SLL, sll, false),
+        (DataLink::LINUX_SLL2, sll2, true),
+        (DataLink::NULL, 2u32.to_le_bytes().to_vec(), false),
+        (DataLink::NULL, 30u32.to_be_bytes().to_vec(), true),
+        (DataLink::LOOP, 2u32.to_be_bytes().to_vec(), false),
+    ] {
+        let ip = if v6 {
+            Ipv6::default() / Udp::default()
+        } else {
+            Ipv4::default() / Udp::default()
+        };
+        let short = CapturePacket {
+            link_type,
+            original_len: data.len() as u32,
+            data: data[1..].to_vec(),
+        };
+        let truncated = short.decode(&Parser::new());
+        data.extend(ip.finalize_into_bytes().unwrap());
+        let record = CapturePacket {
+            link_type,
+            original_len: data.len() as u32,
+            data,
+        };
+        let packet = record.decode(&Parser::new()).unwrap();
+        assert!(packet.has::<Udp>(), "{:?}", link_type);
+        assert!(truncated.is_err());
+        assert_eq!(packet.has::<Ipv6>(), v6);
+        assert_eq!(packet.to_bytes().unwrap(), record.data);
+        packet.validate().unwrap();
+    }
+}

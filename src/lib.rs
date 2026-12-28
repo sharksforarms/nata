@@ -172,6 +172,7 @@ pub fn parse_partial(input: &[u8]) -> Result<(&[u8], packet::Packet), packet::Pa
 /// Convenient imports for packet construction, parsing, inspection, and I/O.
 pub mod prelude {
     pub use crate::layer::{
+        capture::{LinuxSll, LinuxSll2, Loopback},
         ether::{Ether, EtherType, MacAddress},
         icmp::{Icmp4, IcmpType},
         ip::{IpProtocol, Ipv4, Ipv6},

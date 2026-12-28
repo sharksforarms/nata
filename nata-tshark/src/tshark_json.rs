@@ -8,7 +8,9 @@ const TSHARK_PROGRAM_ENV: &str = "NATA_TSHARK";
 // protocol-level boundary, not a field allowlist: newly emitted fields under
 // one of these trees will be reported until they are handled or deliberately
 // ignored below.
-const TSHARK_COMPARE_LAYERS: &[&str] = &["frame", "eth", "ip", "ipv6", "tcp", "udp", "icmp"];
+const TSHARK_COMPARE_LAYERS: &[&str] = &[
+    "frame", "sll", "null", "eth", "ip", "ipv6", "tcp", "udp", "icmp",
+];
 
 // TShark reports useful protocol fields alongside capture metadata, derived
 // values, and dissector details that Nata does not currently represent. These
@@ -29,6 +31,8 @@ const TSHARK_IGNORE_FIELDS: &[&str] = &[
     "frame.protocols",
     "frame.p2p_dir",
     "frame.packet_flags*",
+    "sll.src*",
+    "sll.unused",
     "eth.addr*",
     "eth.dst.*",
     "eth.dst_resolved",

@@ -24,6 +24,7 @@ Documentation only module, listing the default layer bindings for [Parser](crate
 */
 use crate::{
     layer::{
+        capture::{LinuxSll, LinuxSll2, Loopback},
         ether::{Ether, EtherType},
         icmp::Icmp4,
         ip::{IpProtocol, Ipv4, Ipv6},
@@ -79,6 +80,21 @@ pub(super) fn infer_protocol(previous: &mut dyn PacketLayer, next: Option<&dyn P
 /// defined in the crate
 pub(crate) fn create_packetparser() -> Parser {
     let mut pb = Parser::without_bindings();
+
+    let cooked = |protocol| match protocol {
+        0x0800 => Decoder::of::<Ipv4>(),
+        0x86dd => Decoder::of::<Ipv6>(),
+        _ => Decoder::of::<Raw>(),
+    };
+    pb.bind_layer(move |link: &LinuxSll, _| Some(cooked(link.protocol)));
+    pb.bind_layer(move |link: &LinuxSll2, _| Some(cooked(link.protocol)));
+    pb.bind_layer(|link: &Loopback, _| {
+        Some(match link.family() {
+            2 => Decoder::of::<Ipv4>(),
+            10 | 24 | 28 | 30 => Decoder::of::<Ipv6>(),
+            _ => Decoder::of::<Raw>(),
+        })
+    });
 
     pb.bind_layer(|ether: &Ether, _rest| match ether.ether_type.get() {
         EtherType::IPv4 => Some(Decoder::of::<Ipv4>()),

@@ -44,6 +44,7 @@ pub mod error;
 pub(crate) mod utils;
 pub use error::LayerError;
 
+pub mod capture;
 pub mod ether;
 pub mod icmp;
 pub mod ip;

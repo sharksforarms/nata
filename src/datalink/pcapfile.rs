@@ -2,6 +2,7 @@
 use super::{DataLinkError, PacketRead, PacketWrite};
 use crate::{
     layer::{
+        capture::{LinuxSll, LinuxSll2, Loopback},
         ether::Ether,
         ip::{Ipv4, Ipv6},
         raw::Raw,
@@ -40,6 +41,9 @@ pub(super) fn decode_frame(
     data: &[u8],
 ) -> Result<Packet, PacketError> {
     match link {
+        DataLink::LINUX_SLL => parser.parse::<LinuxSll>(data),
+        DataLink::LINUX_SLL2 => parser.parse::<LinuxSll2>(data),
+        DataLink::NULL | DataLink::LOOP => parser.parse::<Loopback>(data),
         DataLink::ETHERNET => parser.parse::<Ether>(data),
         DataLink::IPV4 => parser.parse::<Ipv4>(data),
         DataLink::IPV6 => parser.parse::<Ipv6>(data),

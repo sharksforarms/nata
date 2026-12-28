@@ -1,5 +1,6 @@
 use deku::prelude::DekuContainerWrite;
 use nata::layer::{
+    capture::{LinuxSll, LinuxSll2, Loopback},
     ether::Ether,
     icmp::{Icmp4, IcmpType},
     ip::{Ipv4, Ipv6},
@@ -26,6 +27,36 @@ pub(crate) fn set_layer_fields(
     layer: &dyn PacketLayer,
     fields: &mut JsonFields,
 ) -> Result<(), String> {
+    if let Some(link) = layer.as_any().downcast_ref::<Loopback>() {
+        set_field(fields, "null.family", link.family().to_string());
+        return Ok(());
+    }
+    if let Some(link) = layer.as_any().downcast_ref::<LinuxSll>() {
+        set_cooked_fields(
+            fields,
+            link.protocol,
+            link.packet_type,
+            link.hardware_type,
+            link.address_len,
+        );
+        return Ok(());
+    }
+    if let Some(link) = layer.as_any().downcast_ref::<LinuxSll2>() {
+        set_cooked_fields(
+            fields,
+            link.protocol,
+            link.packet_type.into(),
+            link.hardware_type,
+            link.address_len.into(),
+        );
+        set_field(fields, "sll.ifindex", link.interface_index.to_string());
+        set_field(
+            fields,
+            "sll.reserved",
+            format!("{:02x}:{:02x}", link.reserved[0], link.reserved[1]),
+        );
+        return Ok(());
+    }
     if let Some(layer_value) = layer.as_any().downcast_ref::<Ether>() {
         return layer_value.set_fields(fields);
     }
@@ -49,6 +80,24 @@ pub(crate) fn set_layer_fields(
     }
 
     Err(format!("no TShark field adapter for Nata layer: {layer:?}"))
+}
+
+fn set_cooked_fields(
+    fields: &mut JsonFields,
+    protocol: u16,
+    packet_type: u16,
+    hardware: u16,
+    address_len: u16,
+) {
+    set_field(fields, "sll.pkttype", packet_type.to_string());
+    set_field(fields, "sll.hatype", hardware.to_string());
+    set_field(fields, "sll.halen", address_len.to_string());
+    let key = if protocol < 0x600 {
+        "sll.ltype"
+    } else {
+        "sll.etype"
+    };
+    set_field(fields, key, format!("0x{protocol:04x}"));
 }
 
 impl TsharkFields for Ether {
