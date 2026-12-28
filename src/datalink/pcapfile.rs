@@ -4,7 +4,7 @@ use crate::{
     layer::{ether::Ether, raw::Raw},
     Packet, PacketError, Parser,
 };
-use flate2::read::GzDecoder;
+use flate2::read::MultiGzDecoder;
 use pcap_file::pcap::{PcapPacket, PcapReader, PcapWriter};
 use pcap_file::pcapng::{Block, PcapNgReader};
 pub use pcap_file::{pcap::PcapHeader, DataLink, TsResolution};
@@ -409,7 +409,7 @@ where
         Box::new(Cursor::new(compression_magic[..compression_magic_len].to_vec()).chain(source));
 
     if compression_magic_len == compression_magic.len() && compression_magic == [0x1f, 0x8b] {
-        Ok(Box::new(GzDecoder::new(source)))
+        Ok(Box::new(MultiGzDecoder::new(source)))
     } else {
         Ok(source)
     }
@@ -441,6 +441,50 @@ mod tests {
         PcapNgWriter,
     };
     use std::{borrow::Cow, time::Duration};
+
+    fn gzip(bytes: &[u8]) -> Vec<u8> {
+        use std::io::Write;
+        let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        encoder.write_all(bytes).unwrap();
+        encoder.finish().unwrap()
+    }
+
+    #[test]
+    fn gzip_member_boundaries_do_not_end_the_capture() {
+        let bytes = include_bytes!("../../tests/pcaps/test_pcap_read_write.pcap");
+        let records = |data| {
+            let mut reader = CaptureReader::from_bytes("test", data, Parser::new()).unwrap();
+            let mut packets = Vec::new();
+            while let Some(packet) = reader.next_capture_packet().unwrap() {
+                packets.push(packet.data);
+            }
+            packets
+        };
+        let expected = records(bytes.to_vec());
+        let first_end = 24 + 16 + expected[0].len();
+        for split in [first_end, first_end - 1, 2] {
+            let mut data = gzip(&bytes[..split]);
+            data.extend(gzip(&bytes[split..]));
+            assert_eq!(records(data), expected, "split at {split}");
+        }
+    }
+
+    #[test]
+    fn corrupt_later_gzip_member_is_an_error() {
+        let bytes = include_bytes!("../../tests/pcaps/test_pcap_read_write.pcap");
+        let mut data = gzip(&bytes[..24]);
+        let mut member = gzip(&bytes[24..]);
+        member.pop();
+        data.extend(member);
+        let mut reader = CaptureReader::from_bytes("test", data, Parser::new()).unwrap();
+        loop {
+            match reader.next_capture_packet() {
+                Ok(Some(_)) => continue,
+                Ok(None) => panic!("silently ignored truncated gzip member"),
+                Err(_) => break,
+            }
+        }
+    }
 
     #[test]
     fn reads_all_pcapng_packet_block_types() {
