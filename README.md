@@ -293,7 +293,8 @@ docker compose run --rm build just
 Stable CI runs two independent suites. Both decode the same capture with Nata
 and TShark, then compare normalized JSON fields packet by packet. The
 [comparison rules](nata-tshark/src/tshark_json.rs) cover frame metadata,
-Ethernet, IPv4, IPv6, TCP, UDP and ICMP. A match only covers the compared fields.
+Ethernet, Linux cooked capture, BSD loopback, IPv4, IPv6, TCP, UDP and ICMP.
+A match only covers the compared fields.
 
 Docker builds TShark from the [pinned Wireshark commit](nata-tshark/wireshark-revision)
 and bundles that checkout’s `test/captures` directory alongside the binary.
@@ -316,7 +317,11 @@ Outside Docker, set `NATA_TSHARK` to the matching executable. The recipe
 fetches a sparse checkout under `target/wireshark-tests/` unless you set
 `NATA_WIRESHARK_DIR` to an existing checkout.
 
-Use `pass` for matches and `xfail` for known differences. Missing captures,
+Use `pass` for matches. Record known differences by cause with
+`xfail:mismatch` for different JSON fields, `xfail:unsupported` for opaque
+link types, `xfail:parse` for packet decoding errors and `xfail:capture` for
+malformed capture records. A change of category fails the suite. TShark
+execution and JSON errors always fail when the reference runs. Missing captures,
 unclassified captures, unexpected failures and unexpected passes fail the suite.
 To inspect one case, append its filename. This prints both projections and
 returns a nonzero status on any difference, including a known one.
@@ -326,7 +331,7 @@ docker compose run --rm build just tshark-scapy ethernet-padding.pcap
 ```
 
 For other corpora, pass the directory containing captures and a text file
-with one `relative/path.pcap pass` or `relative/path.pcap xfail` per line.
+with one `relative/path.pcap pass` or `relative/path.pcap xfail:mismatch` per line.
 
 ```sh
 cargo run -p nata-tshark -- suite path/to/captures expectations.txt

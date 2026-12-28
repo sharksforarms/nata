@@ -8,13 +8,10 @@ use std::{
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum ExpectedStatus {
     Pass,
-    Xfail,
-}
-
-#[derive(Debug)]
-enum Observed {
-    Pass,
-    Fail(String),
+    Mismatch,
+    Unsupported,
+    Parse,
+    Capture,
 }
 
 #[derive(Default)]
@@ -73,27 +70,29 @@ pub(crate) fn run_suite(
                 .collect::<Vec<_>>()
         });
         for ((name, expected_status), observed) in batch.iter().zip(results) {
-            match expected_status {
-                ExpectedStatus::Pass => match observed {
-                    Observed::Pass => {
-                        counts.pass += 1;
-                        println!("PASS  {name}");
-                    }
-                    Observed::Fail(reason) => {
-                        counts.fail += 1;
-                        println!("FAIL  {name}: {reason}");
-                    }
-                },
-                ExpectedStatus::Xfail => match observed {
-                    Observed::Pass => {
-                        counts.xpass += 1;
-                        println!("XPASS {name}");
-                    }
-                    Observed::Fail(reason) => {
-                        counts.xfail += 1;
-                        println!("XFAIL {name}: {reason}");
-                    }
-                },
+            match observed {
+                Ok((ExpectedStatus::Pass, _)) if **expected_status == ExpectedStatus::Pass => {
+                    counts.pass += 1;
+                    println!("PASS  {name}");
+                }
+                Ok((ExpectedStatus::Pass, _)) => {
+                    counts.xpass += 1;
+                    println!("XPASS {name}");
+                }
+                Ok((status, reason)) if **expected_status == status => {
+                    counts.xfail += 1;
+                    println!("XFAIL {name}: {reason}");
+                }
+                Ok((status, reason)) => {
+                    counts.fail += 1;
+                    println!(
+                        "FAIL  {name}: expected {expected_status:?}, got {status:?}: {reason}"
+                    );
+                }
+                Err(reason) => {
+                    counts.fail += 1;
+                    println!("FAIL  {name}: {reason}");
+                }
             }
         }
     }
@@ -116,16 +115,24 @@ pub(crate) fn run_suite(
     }
 }
 
-fn run_case(path: &Path) -> Observed {
+// Only known comparison outcomes can appear in an expectations file.
+// Tool, I/O and projection errors always fail the suite.
+fn run_case(path: &Path) -> Result<(ExpectedStatus, String), String> {
+    use nata_json::Error;
     let nata =
         match nata_json::read_capture(path).and_then(|capture| nata_json::render_json(&capture)) {
             Ok(value) => value,
-            Err(error) => return Observed::Fail(format!("Nata JSON generation failed: {error}")),
+            Err(Error::Capture(s)) => return Ok((ExpectedStatus::Capture, s)),
+            Err(Error::Unsupported(s)) => return Ok((ExpectedStatus::Unsupported, s)),
+            Err(Error::Parse(s)) => return Ok((ExpectedStatus::Parse, s)),
+            Err(Error::Internal(s)) => return Err(s),
         };
-    match tshark_json::run_tshark_json(path) {
-        Ok(tshark) if nata == tshark => Observed::Pass,
-        Ok(_) => Observed::Fail("JSON mismatch".to_string()),
-        Err(error) => Observed::Fail(format!("TShark JSON generation failed: {error}")),
+    let tshark = tshark_json::run_tshark_json(path)
+        .map_err(|error| format!("TShark JSON generation failed: {error}"))?;
+    if nata == tshark {
+        Ok((ExpectedStatus::Pass, String::new()))
+    } else {
+        Ok((ExpectedStatus::Mismatch, "JSON mismatch".into()))
     }
 }
 
@@ -143,14 +150,17 @@ fn read_expectations(path: &Path) -> Result<BTreeMap<String, ExpectedStatus>, St
         let fields: Vec<&str> = line.split_whitespace().collect();
         if fields.len() != 2 {
             return Err(format!(
-                "invalid expectations line {}: expected exactly capture name and pass/xfail status",
+                "invalid expectations line {}: expected exactly capture name and status",
                 line_number + 1
             ));
         }
 
         let status = match fields[1] {
             "pass" => ExpectedStatus::Pass,
-            "xfail" => ExpectedStatus::Xfail,
+            "xfail:mismatch" => ExpectedStatus::Mismatch,
+            "xfail:unsupported" => ExpectedStatus::Unsupported,
+            "xfail:parse" => ExpectedStatus::Parse,
+            "xfail:capture" => ExpectedStatus::Capture,
             status => {
                 return Err(format!(
                     "invalid expectations status {status} on line {}",

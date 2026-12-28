@@ -71,8 +71,9 @@ fn run_json_command(capture_path: &Path) -> Result<i32, String> {
 
 fn run_compare_command(corpus_dir: &Path, capture_name: &str) -> Result<i32, String> {
     let capture_path = suite::capture_path(corpus_dir, capture_name)?;
-    let nata =
-        nata_json::read_capture(&capture_path).and_then(|capture| nata_json::render_json(&capture));
+    let nata = nata_json::read_capture(&capture_path)
+        .and_then(|capture| nata_json::render_json(&capture))
+        .map_err(String::from);
     let tshark = tshark_json::run_tshark_json(&capture_path);
     let matches = match (&nata, &tshark) {
         (Ok(nata), Ok(tshark)) => nata == tshark,
