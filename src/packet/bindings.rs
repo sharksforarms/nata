@@ -32,33 +32,8 @@ use crate::{
         udp::Udp,
         PacketLayer,
     },
-    packet::{Decoder, PacketError, Parser},
+    packet::{Decoder, Parser},
 };
-
-/// Length available to the next decoder, excluding the header just consumed.
-pub(super) fn payload_len(
-    layer: &dyn PacketLayer,
-    header_len: usize,
-    index: usize,
-) -> Result<Option<usize>, PacketError> {
-    let layer = layer.as_any();
-    let total = if let Some(ip) = layer.downcast_ref::<Ipv4>() {
-        ip.length.get()
-    } else if let Some(ip) = layer.downcast_ref::<Ipv6>() {
-        return Ok(Some(usize::from(ip.length.get())));
-    } else if let Some(udp) = layer.downcast_ref::<Udp>() {
-        udp.length.get()
-    } else {
-        return Ok(None);
-    };
-    usize::from(total)
-        .checked_sub(header_len)
-        .map(Some)
-        .ok_or(PacketError::InvalidField {
-            index,
-            field: "length",
-        })
-}
 
 pub(super) fn ether_type(next: Option<&dyn PacketLayer>) -> Option<EtherType> {
     let layer = next?.as_any();

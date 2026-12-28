@@ -36,6 +36,8 @@ pub struct Udp {
 }
 
 impl Udp {
+    const HEADER_LEN: usize = 8;
+
     /// Override the checksum field, including with zero.
     pub fn checksum(mut self, value: u16) -> Self {
         self.checksum.set(value);
@@ -117,13 +119,19 @@ impl Ipv4PseudoHeader {
 }
 
 impl PacketLayer for Udp {
+    fn payload_len(&self) -> Result<Option<usize>, LayerError> {
+        usize::from(self.length.get())
+            .checked_sub(Self::HEADER_LEN)
+            .map(Some)
+            .ok_or(LayerError::InvalidLength)
+    }
+
     automatic_fields!(length, checksum);
     fn finalize(&mut self, prev: Layers<'_>, next: Layers<'_>) -> Result<(), LayerError> {
-        const HEADER_LEN: usize = 8;
         let udp_payload = next.to_bytes()?;
 
         // length of udp header + udp_payload
-        let udp_length = HEADER_LEN
+        let udp_length = Self::HEADER_LEN
             .checked_add(udp_payload.len())
             .ok_or_else(|| LayerError::Finalize("UDP length overflow".to_string()))?;
 

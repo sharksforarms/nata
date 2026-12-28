@@ -3,6 +3,7 @@ use nata::layer::{
     ether::Ether,
     icmp::{Icmp4, IcmpType},
     ip::{Ipv4, Ipv6},
+    padding::Padding,
     raw::Raw,
     tcp::Tcp,
     udp::Udp,
@@ -43,8 +44,8 @@ pub(crate) fn set_layer_fields(
     if let Some(layer_value) = layer.as_any().downcast_ref::<Icmp4>() {
         return layer_value.set_fields(fields);
     }
-    if let Some(layer_value) = layer.as_any().downcast_ref::<Raw>() {
-        return layer_value.set_fields(fields);
+    if layer.as_any().is::<Raw>() || layer.as_any().is::<Padding>() {
+        return Ok(());
     }
 
     Err(format!("no TShark field adapter for Nata layer: {layer:?}"))
@@ -168,12 +169,6 @@ impl TsharkFields for Icmp4 {
             );
             set_field(fields, "icmp.seq", (self.message as u16).to_string());
         }
-        Ok(())
-    }
-}
-
-impl TsharkFields for Raw {
-    fn set_fields(&self, _fields: &mut JsonFields) -> Result<(), String> {
         Ok(())
     }
 }

@@ -226,6 +226,13 @@ impl Default for Ipv4 {
 }
 
 impl PacketLayer for Ipv4 {
+    fn payload_len(&self) -> Result<Option<usize>, LayerError> {
+        usize::from(self.length.get())
+            .checked_sub(usize::from(self.ihl.get().max(5)) * 4)
+            .map(Some)
+            .ok_or(LayerError::InvalidLength)
+    }
+
     automatic_fields!(protocol, ihl, length, checksum);
     fn finalize(&mut self, _prev: Layers<'_>, next: Layers<'_>) -> Result<(), LayerError> {
         let header_len = self.encoded_len()?;

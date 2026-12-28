@@ -1,14 +1,15 @@
+use core::convert::TryInto;
 use nata::prelude::*;
 
 #[test]
-fn ethernet_trailer_round_trips_outside_ip_and_udp() -> Result<(), PacketError> {
+fn padding_round_trips_outside_ip_and_udp() -> Result<(), PacketError> {
     let mut bytes = (Ether::default() / Ipv4::default() / Udp::new(1, 2) / Raw::new(b"hi"))
         .finalize_into_bytes()?;
     let trailer = [0xab; 16];
     bytes.extend_from_slice(&trailer);
     let mut packet = parse(&bytes)?;
     assert_eq!(packet.payload(), Some(&b"hi"[..]));
-    assert_eq!(packet.ethernet_trailer(), trailer);
+    assert_eq!(packet.get::<Padding>().unwrap().data, trailer);
     assert_eq!(packet.encoded_len()?, 60);
     packet.validate()?;
     assert!(packet
@@ -36,13 +37,13 @@ fn ipv6_payload_length_limits_bindings_and_keeps_raw_ip_remainder() -> Result<()
     frame.extend_from_slice(b"tail");
     let packet = parse(&frame)?;
     assert_eq!(packet.payload(), None);
-    assert_eq!(packet.ethernet_trailer(), b"tail");
+    assert_eq!(packet.get::<Padding>().unwrap().data, b"tail");
     packet.validate()?;
     assert_eq!(packet.to_bytes()?, frame);
     let parser = Parser::new();
     let (rest, packet) = parser.parse_partial::<Ipv6>(&frame[14..])?;
     assert_eq!(rest, b"tail");
-    assert!(packet.ethernet_trailer().is_empty());
+    assert!(!packet.has::<Padding>());
     assert!(matches!(
         parser.parse::<Ipv6>(&frame[14..]),
         Err(PacketError::TrailingData(4))
@@ -58,7 +59,7 @@ fn udp_cannot_consume_ethernet_padding_or_hide_unparsed_ip_bytes() -> Result<(),
     frame[38..40].copy_from_slice(&14u16.to_be_bytes());
     let packet = parse(&frame)?;
     assert_eq!(packet.payload(), Some(&b"abc"[..]));
-    assert_eq!(packet.ethernet_trailer(), b"pad");
+    assert_eq!(packet.get::<Padding>().unwrap().data, b"pad");
     assert_eq!(
         packet.validate(),
         Err(PacketError::InvalidField {
@@ -80,7 +81,7 @@ fn udp_cannot_consume_ethernet_padding_or_hide_unparsed_ip_bytes() -> Result<(),
     let (rest, packet) = parser.parse_partial::<Ether>(&frame)?;
     assert_eq!(packet.payload(), Some(&b"a"[..]));
     assert_eq!(rest, b"bcpad");
-    assert!(packet.ethernet_trailer().is_empty());
+    assert!(!packet.has::<Padding>());
     assert!(matches!(parse(&frame), Err(PacketError::TrailingData(5))));
     Ok(())
 }
@@ -138,5 +139,140 @@ fn first_middle_and_last_fragments_preserve_opaque_transport_data() -> Result<()
         packet.validate()?;
         assert_eq!(packet.to_bytes()?, bytes);
     }
+    Ok(())
+}
+
+#[test]
+fn composed_padding_is_editable_and_does_not_change_the_datagram() -> Result<(), PacketError> {
+    let datagram = (Ether::default() / Ipv4::default() / Udp::new(1, 2) / Raw::new(b"hi"))
+        .finalize_into_bytes()?;
+    let composed = (Ether::default()
+        / Ipv4::default()
+        / Udp::new(1, 2)
+        / Raw::new(b"hi")
+        / Padding::new([0; 16]))
+    .finalize_into_bytes()?;
+    let mut packet = Packet::builder()
+        .layer(Ether::default())
+        .layer(Ipv4::default())
+        .layer(Udp::new(1, 2))
+        .payload(b"hi")
+        .layer(Padding::new([0; 16]))
+        .build()?;
+    assert_eq!(packet.to_bytes()?, composed);
+    assert_eq!(&composed[..datagram.len()], datagram);
+    assert_eq!(packet.summary(), "Ether / Ipv4 / Udp / Raw / Padding");
+    packet.get_mut::<Padding>().unwrap().data.fill(0xff);
+    packet.finalize()?;
+    assert_eq!(&packet.to_bytes()?[..datagram.len()], datagram);
+    assert_eq!(packet.remove::<Padding>().unwrap().data, [0xff; 16]);
+    assert_eq!(packet.finalize_into_bytes()?, datagram);
+    Ok(())
+}
+
+#[test]
+fn inserting_payload_before_padding_and_limiting_layers() -> Result<(), PacketError> {
+    let frame = (Ether::default() / Ipv4::default() / Udp::default() / Padding::new([9; 18]))
+        .finalize_into_bytes()?;
+    assert!(matches!(
+        Parser::new().max_layers(3).parse::<Ether>(&frame),
+        Err(PacketError::LayerLimit(3))
+    ));
+    let mut packet = Parser::new().max_layers(4).parse::<Ether>(&frame)?;
+    assert_eq!(packet.payload(), None);
+    packet.enable_auto_fields().set_payload(b"hi").finalize()?;
+    assert_eq!(packet.summary(), "Ether / Ipv4 / Udp / Raw / Padding");
+    assert_eq!(packet.payload(), Some(&b"hi"[..]));
+    assert_eq!(packet.get::<Udp>().unwrap().length.get(), 10);
+    assert_eq!(packet.get::<Padding>().unwrap().data, [9; 18]);
+    packet.validate()?;
+    packet.push(Raw::new(b"unexpected"));
+    assert!(matches!(
+        packet.finalize(),
+        Err(PacketError::InvalidField {
+            field: "padding",
+            ..
+        })
+    ));
+    Ok(())
+}
+
+#[derive(Debug, Clone)]
+struct SizedPayload(u8);
+
+impl PacketLayer for SizedPayload {
+    fn parse(bytes: &[u8]) -> Result<(&[u8], Self), LayerError> {
+        let (&size, rest) = bytes.split_first().ok_or(LayerError::Incomplete(1))?;
+        Ok((rest, Self(size)))
+    }
+
+    fn payload_len(&self) -> Result<Option<usize>, LayerError> {
+        Ok(Some(usize::from(self.0)))
+    }
+
+    fn finalize(&mut self, _: Layers<'_>, next: Layers<'_>) -> Result<(), LayerError> {
+        self.0 = next
+            .encoded_len()?
+            .try_into()
+            .map_err(|_| LayerError::InvalidLength)?;
+        Ok(())
+    }
+
+    fn to_bytes(&self) -> Result<Vec<u8>, LayerError> {
+        Ok(vec![self.0])
+    }
+}
+
+#[test]
+fn custom_payload_bounds_keep_trailing_bytes_strict() -> Result<(), PacketError> {
+    let parser = Parser::new().bind::<SizedPayload, Raw>(|_, _| true);
+    let input = b"\x02hitail";
+    let (rest, packet) = parser.parse_partial::<SizedPayload>(input)?;
+    assert_eq!(packet.payload(), Some(&b"hi"[..]));
+    assert_eq!(rest, b"tail");
+    packet.validate()?;
+    assert!(matches!(
+        parser.parse::<SizedPayload>(input),
+        Err(PacketError::TrailingData(4))
+    ));
+    let truncated = parser.parse::<SizedPayload>(b"\x04hi")?;
+    assert!(matches!(
+        truncated.validate(),
+        Err(PacketError::InvalidField {
+            index: 0,
+            field: "length"
+        })
+    ));
+    Ok(())
+}
+
+#[test]
+fn custom_outer_layer_can_accept_padding() -> Result<(), PacketError> {
+    #[derive(Debug, Clone)]
+    struct Link;
+    impl PacketLayer for Link {
+        fn parse(bytes: &[u8]) -> Result<(&[u8], Self), LayerError> {
+            Ok((bytes.get(1..).ok_or(LayerError::Incomplete(1))?, Self))
+        }
+        fn accepts_padding(&self, inner: &dyn PacketLayer) -> bool {
+            inner.as_any().is::<SizedPayload>()
+        }
+        fn finalize(&mut self, _: Layers<'_>, next: Layers<'_>) -> Result<(), LayerError> {
+            assert_eq!(next.get::<Padding>().unwrap().data, b"tail");
+            Ok(())
+        }
+        fn to_bytes(&self) -> Result<Vec<u8>, LayerError> {
+            Ok(vec![0])
+        }
+    }
+    let parser = Parser::without_bindings()
+        .bind::<Link, SizedPayload>(|_, _| true)
+        .bind::<SizedPayload, Raw>(|_, _| true);
+    let mut packet = parser.parse::<Link>(b"\0\x02hitail")?;
+    assert_eq!(packet.payload(), Some(&b"hi"[..]));
+    assert_eq!(packet.get::<Padding>().unwrap().data, b"tail");
+    packet.set_payload(b"hello").finalize()?;
+    packet.validate()?;
+    assert_eq!(packet.to_bytes()?, b"\0\x05hellotail");
     Ok(())
 }

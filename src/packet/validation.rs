@@ -24,13 +24,27 @@ pub struct Checksum {
 }
 
 impl Packet {
-    /// Check built-in protocol identifiers, versions, offsets and lengths without repair.
+    /// Check declared payload lengths and built-in identifiers, versions and offsets without repair.
     pub fn validate(&self) -> Result<(), PacketError> {
-        let mut remaining = self.encoded_len()? - self.ethernet_trailer.len();
-        for (index, layer) in self.iter().enumerate() {
+        let end = self.checked_payload_end()?;
+        let total = self.encoded_len()?;
+        let mut remaining = total - Layers(&self.layers[end..]).encoded_len()?;
+        for (index, layer) in self.iter().take(end).enumerate() {
             let len = layer.encoded_len()?;
             let invalid = |field| PacketError::InvalidField { index, field };
-            let next = self.layers.get(index + 1).map(|l| l.as_ref());
+            let available = if self.layer_end(index, end) > end {
+                total
+            } else {
+                remaining
+            };
+            if layer
+                .payload_len()
+                .map_err(|_| invalid("length"))?
+                .is_some_and(|n| n != available - len)
+            {
+                return Err(invalid("length"));
+            }
+            let next = self.layers[..end].get(index + 1).map(|l| l.as_ref());
             let any = layer.as_any();
             if let Some(ip) = any.downcast_ref::<Ipv4>() {
                 if ip.version != 4 {
@@ -39,9 +53,6 @@ impl Packet {
                 if usize::from(ip.ihl.get()) * 4 != len {
                     return Err(invalid("ihl"));
                 }
-                if usize::from(ip.length.get()) != remaining {
-                    return Err(invalid("length"));
-                }
                 if bindings::protocol(next, true).is_some_and(|v| v != ip.protocol.get()) {
                     return Err(invalid("protocol"));
                 }
@@ -49,15 +60,8 @@ impl Packet {
                 if ip.version != 6 {
                     return Err(invalid("version"));
                 }
-                if usize::from(ip.length.get()) != remaining - len {
-                    return Err(invalid("length"));
-                }
                 if bindings::protocol(next, false).is_some_and(|v| v != ip.next_header.get()) {
                     return Err(invalid("next_header"));
-                }
-            } else if let Some(udp) = any.downcast_ref::<Udp>() {
-                if usize::from(udp.length.get()) != remaining {
-                    return Err(invalid("length"));
                 }
             } else if let Some(tcp) = any.downcast_ref::<Tcp>() {
                 if usize::from(tcp.offset.get()) * 4 != len {
@@ -75,6 +79,7 @@ impl Packet {
 
     /// Verify stored checksums over the original fields. Never finalize or repair a layer.
     pub fn verify_checksums(&self) -> Result<Vec<Checksum>, PacketError> {
+        let end = self.checked_payload_end()?;
         self.iter().try_for_each(Self::check_ready)?;
         let mut results = Vec::new();
         for (index, layer) in self.iter().enumerate() {
@@ -82,7 +87,7 @@ impl Packet {
             let status = if any.is::<Ipv4>() {
                 check(&layer.to_bytes()?)
             } else if any.is::<Tcp>() || any.is::<Udp>() || any.is::<Icmp4>() {
-                self.transport_status(index)?
+                self.transport_status(index, end)?
             } else {
                 continue;
             };
@@ -91,11 +96,11 @@ impl Packet {
         Ok(results)
     }
 
-    fn transport_status(&self, index: usize) -> Result<ChecksumStatus, PacketError> {
+    fn transport_status(&self, index: usize, end: usize) -> Result<ChecksumStatus, PacketError> {
         use ChecksumStatus::*;
         let prev = self.layers[..index].last().map(|l| l.as_any());
         let layer = self.layers[index].as_any();
-        let data = crate::layer::utils::layers_to_bytes(&self.layers[index..])?;
+        let data = crate::layer::utils::layers_to_bytes(&self.layers[index..end])?;
         let mut bytes = Vec::new();
         let udp = layer.downcast_ref::<Udp>();
         let protocol = if udp.is_some() { 17 } else { 6 };

@@ -126,6 +126,10 @@ impl Ipv6 {
 }
 
 impl PacketLayer for Ipv6 {
+    fn payload_len(&self) -> Result<Option<usize>, LayerError> {
+        Ok(Some(usize::from(self.length.get())))
+    }
+
     automatic_fields!(next_header, length);
     fn finalize(&mut self, _prev: Layers<'_>, next: Layers<'_>) -> Result<(), LayerError> {
         // Update length field

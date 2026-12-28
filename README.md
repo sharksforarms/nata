@@ -122,10 +122,30 @@ layer. Use `get_nth::<T>(n)` or `get_all_mut::<T>()` for repeated headers.
 `insert` and `replace` use zero-based layer indices. `set_payload` replaces
 a terminal `Raw` layer or appends one, preserving decoded application layers.
 
-IP and UDP lengths bound the bytes passed to each decoder. For Ethernet
-frames, `packet.ethernet_trailer()` exposes bytes after the IP datagram,
-including padding. Encoding preserves these bytes verbatim, even after edits.
-They are excluded from `payload()`, protocol lengths, and checksums.
+IP and UDP lengths bound the bytes passed to each decoder. When an Ethernet
+frame contains bytes after the IP datagram, the parser preserves them in a
+terminal `Padding` layer. Encoding includes those bytes. Inner lengths,
+checksums, and `payload()` exclude them. `set_payload()` keeps padding in place.
+
+```rust
+use nata::prelude::*;
+
+fn main() -> Result<(), PacketError> {
+    let mut packet = Ether::default() / Ipv4::default() / Udp::new(1234, 5678)
+        / Raw::new(b"hi") / Padding::new([0; 16]);
+    packet.finalize()?;
+    assert_eq!(packet.encoded_len()?, 60);
+    assert_eq!(packet.get::<Padding>().unwrap().data.len(), 16);
+    assert_eq!(packet.payload(), Some(&b"hi"[..]));
+    packet.remove::<Padding>();
+    packet.finalize()?;
+    assert_eq!(packet.encoded_len()?, 44);
+    Ok(())
+}
+```
+
+The builder accepts `.layer(Padding::new([0; 16]))` after `.payload(b"hi")`.
+Padding is preserved verbatim when editing and is never resized automatically.
 
 If a capture ends early but its headers can be decoded, `validate()` reports
 the length mismatch. The default parser leaves all IPv4 fragment bodies as
@@ -179,6 +199,7 @@ allocator. See the `example_no_std` fixture.
 - TCP (`Tcp`, `TcpFlags`, `TcpOption`)
 - UDP (`Udp`)
 - Raw payload data (`Raw`)
+- Trailing link padding (`Padding`)
 
 `Parser::new()` includes bindings for Ethernet to IPv4/IPv6, IP to
 ICMPv4/TCP/UDP, and TCP/UDP to raw payload data. Unknown protocols fall back to
@@ -197,6 +218,14 @@ caller needs the remaining bytes. `bind_layer` remains available for advanced
 bindings where the next layer type is selected dynamically. Return
 `Some(Decoder::of::<Http>())` to select a decoder. Reuse a parser in loops.
 `max_layers` defaults to 64. Set `max_bytes` to cap input size before decoding.
+
+Implement `PacketLayer::payload_len()` to bound a custom decoder's payload.
+Return `Ok(Some(n))` for a declared byte count excluding the header, or
+`Ok(None)` to use the remaining input within the enclosing layer.
+The default parser leaves bytes beyond that boundary for `parse_partial`.
+An outer framing layer can opt into terminal padding by implementing
+`accepts_padding()` for its direct child. Only that outer layer sees padding
+in the `next` view passed to `finalize()`.
 
 ## I/O integrations
 

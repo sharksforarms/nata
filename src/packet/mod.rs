@@ -12,7 +12,7 @@ mod bindings;
 pub mod error;
 pub use error::PacketError;
 
-use crate::layer::{raw::Raw, Layers};
+use crate::layer::{padding::Padding, raw::Raw, LayerError, Layers};
 mod validation;
 pub use validation::{Checksum, ChecksumStatus};
 
@@ -20,7 +20,6 @@ pub use validation::{Checksum, ChecksumStatus};
 #[derive(Debug, Default, Clone)]
 pub struct Packet {
     layers: Vec<LayerOwned>,
-    ethernet_trailer: Vec<u8>,
 }
 
 impl Packet {
@@ -38,18 +37,14 @@ impl Packet {
     pub fn from_layer<L: IntoLayer>(layer: L) -> Self {
         Self {
             layers: vec![layer.into_layer()],
-            ..Self::default()
         }
     }
 
     fn from_boxed_layers(layers: Vec<LayerOwned>) -> Self {
-        Self {
-            layers,
-            ..Self::default()
-        }
+        Self { layers }
     }
 
-    /// Number of layers, including any terminal raw payload.
+    /// Number of layers, including raw payload and padding.
     pub fn len(&self) -> usize {
         self.layers.len()
     }
@@ -101,27 +96,61 @@ impl Packet {
         old.downcast::<T>().ok().map(|value| *value)
     }
 
-    /// Captured bytes after the Ethernet frame's IP datagram, including any padding.
-    /// These bytes are preserved verbatim and excluded from protocol lengths and checksums.
-    pub fn ethernet_trailer(&self) -> &[u8] {
-        &self.ethernet_trailer
+    // The logical payload ends before any terminal padding layers.
+    fn payload_end(&self) -> usize {
+        self.layers
+            .iter()
+            .rposition(|layer| !layer.as_any().is::<Padding>())
+            .map_or(0, |index| index + 1)
     }
 
-    /// Borrow a terminal Raw payload, if present.
+    fn checked_payload_end(&self) -> Result<usize, PacketError> {
+        let end = self.payload_end();
+        if let Some(index) = self.layers[..end]
+            .iter()
+            .position(|layer| layer.as_any().is::<Padding>())
+        {
+            return Err(PacketError::InvalidField {
+                index,
+                field: "padding",
+            });
+        }
+        Ok(end)
+    }
+
+    // Only the enclosing link layer can include terminal padding in its view.
+    fn layer_end(&self, index: usize, end: usize) -> usize {
+        if index == 0
+            && end > 1
+            && end < self.len()
+            && self.layers[0].accepts_padding(self.layers[1].as_ref())
+        {
+            self.len()
+        } else {
+            end
+        }
+    }
+
+    /// Borrow the final raw payload, ignoring trailing [Padding].
     pub fn payload(&self) -> Option<&[u8]> {
-        self.layers
+        self.layers[..self.payload_end()]
             .last()?
             .as_any()
             .downcast_ref::<Raw>()
             .map(Raw::payload)
     }
 
-    /// Replace a terminal Raw payload or append one without discarding decoded layers.
+    /// Replace or insert the raw payload before any trailing [Padding].
     pub fn set_payload(&mut self, payload: impl AsRef<[u8]>) -> &mut Self {
-        if self.payload().is_some() {
-            self.layers.pop();
+        let end = self.payload_end();
+        self.invalidate();
+        let raw = Raw::new(payload).into_layer();
+        if end > 0 && self.layers[end - 1].as_any().is::<Raw>() {
+            self.layers[end - 1] = raw;
+        } else {
+            self.layers.insert(end, raw);
         }
-        self.push(Raw::new(payload))
+        self
     }
 
     fn invalidate(&mut self) {
@@ -140,12 +169,14 @@ impl Packet {
 
     /// Infer protocol identifiers, then finalize from the payload outward.
     pub fn finalize(&mut self) -> Result<(), PacketError> {
-        for i in 0..self.len() {
-            let (prev, next) = self.layers.split_at_mut(i + 1);
+        let end = self.checked_payload_end()?;
+        for i in 0..end {
+            let (prev, next) = self.layers[..end].split_at_mut(i + 1);
             bindings::infer_protocol(prev[i].as_mut(), next.first().map(|l| l.as_ref()));
         }
-        for i in (0..self.len()).rev() {
-            let (prev, rest) = self.layers.split_at_mut(i);
+        for i in (0..end).rev() {
+            let limit = self.layer_end(i, end);
+            let (prev, rest) = self.layers[..limit].split_at_mut(i);
             let (current, next) = rest.split_at_mut(1);
             current[0].finalize(Layers(prev), Layers(next))?;
             Self::check_ready(current[0].as_ref())?;
@@ -225,9 +256,7 @@ impl Packet {
     /// Size of the stored wire representation, in bytes.
     pub fn encoded_len(&self) -> Result<usize, PacketError> {
         self.iter().try_for_each(Self::check_ready)?;
-        crate::layer::utils::length_of_layers(&self.layers)?
-            .checked_add(self.ethernet_trailer.len())
-            .ok_or_else(|| crate::LayerError::Finalize("encoded length overflow".into()).into())
+        Ok(crate::layer::utils::length_of_layers(&self.layers)?)
     }
 
     /// Encode stored fields exactly. Unresolved automatic fields are an error.
@@ -247,8 +276,6 @@ impl Packet {
         });
         if result.is_err() {
             buffer.truncate(start);
-        } else {
-            buffer.extend_from_slice(&self.ethernet_trailer);
         }
         result
     }
@@ -334,7 +361,7 @@ use crate::layer::{
     tcp::Tcp,
     udp::Udp,
 };
-compose!(Ether, Ipv4, Ipv6, Tcp, Udp, Icmp4, Raw);
+compose!(Ether, Ipv4, Ipv6, Tcp, Udp, Icmp4, Raw, Padding);
 
 type DecodeFn = fn(&[u8]) -> Result<(&[u8], LayerOwned), crate::LayerError>;
 
@@ -464,10 +491,10 @@ impl Parser {
         if input.len() > self.max_bytes {
             return Err(PacketError::ByteLimit(self.max_bytes));
         }
-        let mut layers = vec![];
+        let mut layers: Vec<LayerOwned> = vec![];
         let mut offset = 0;
         let mut end = input.len();
-        let mut trailer_start = input.len();
+        let mut padding_start = None;
         let mut decoder = Decoder::of::<T>();
         loop {
             if layers.len() >= self.max_layers {
@@ -484,17 +511,25 @@ impl Parser {
                 return Err(PacketError::NoProgress(offset));
             }
             let consumed = rest.len() - remaining.len();
-            if let Some(payload_len) =
-                bindings::payload_len(layer.as_ref(), consumed, layers.len())?
-            {
-                // A capture may end before the advertised length. Keep the
-                // available bytes and let Packet::validate report the mismatch.
-                end = offset + consumed + payload_len.min(remaining.len());
+            let payload_len = layer.payload_len().map_err(|source| match source {
+                LayerError::InvalidLength => PacketError::InvalidField {
+                    index: layers.len(),
+                    field: "length",
+                },
+                source => PacketError::Parse {
+                    layer: decoder.name,
+                    offset,
+                    source,
+                },
+            })?;
+            if let Some(len) = payload_len {
+                // Keep short captures readable. Validation reports missing bytes.
+                end = offset + consumed + len.min(remaining.len());
                 if layers.len() == 1
-                    && TypeId::of::<T>() == TypeId::of::<Ether>()
-                    && (layer.as_any().is::<Ipv4>() || layer.as_any().is::<Ipv6>())
+                    && end < input.len()
+                    && layers[0].accepts_padding(layer.as_ref())
                 {
-                    trailer_start = end;
+                    padding_start = Some(end);
                 }
             }
             offset += consumed;
@@ -517,14 +552,16 @@ impl Parser {
                 None => break,
             }
         }
-        let mut packet = Packet::from_boxed_layers(layers);
-        // Only consume the trailer if the entire datagram was decoded. Otherwise
-        // return one contiguous remainder, including any link-layer bytes.
-        if offset == trailer_start {
-            packet.ethernet_trailer.extend_from_slice(&input[offset..]);
+        // If decoding stopped early, return one contiguous remainder,
+        // including any link padding.
+        if padding_start == Some(offset) {
+            if layers.len() >= self.max_layers {
+                return Err(PacketError::LayerLimit(self.max_layers));
+            }
+            layers.push(Padding::new(&input[offset..]).into_layer());
             offset = input.len();
         }
-        Ok((&input[offset..], packet))
+        Ok((&input[offset..], Packet::from_boxed_layers(layers)))
     }
 }
 

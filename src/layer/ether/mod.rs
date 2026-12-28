@@ -86,6 +86,12 @@ impl Ether {
 
 impl PacketLayer for Ether {
     automatic_fields!(ether_type);
+
+    fn accepts_padding(&self, inner: &dyn PacketLayer) -> bool {
+        use super::ip::{Ipv4, Ipv6};
+        inner.as_any().is::<Ipv4>() || inner.as_any().is::<Ipv6>()
+    }
+
     fn finalize(&mut self, _prev: Layers<'_>, _next: Layers<'_>) -> Result<(), LayerError> {
         Ok(())
     }

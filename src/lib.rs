@@ -109,7 +109,7 @@ let parser = Parser::new()
     .bind::<Tcp, Http>(|tcp, _rest| tcp.dport == 80);
 
 // Ether / IP / TCP / "GET /example HTTP/1.1"
-let test_data = hex!("ffffffffffff0000000000000800450000330001000040067cc27f0000017f00000100140050000000000000000050022000ffa20000474554202f6578616d706c6520485454502f312e31");
+let test_data = hex!("ffffffffffff00000000000008004500003d0001000040067cb87f0000017f000001001400500000000000000000500220004d6b0000474554202f6578616d706c6520485454502f312e31");
 let packet = parser.parse::<Ether>(&test_data).unwrap();
 
 assert_eq!("Ether / Ipv4 / Tcp / Http", packet.summary());
@@ -175,6 +175,7 @@ pub mod prelude {
         ether::{Ether, EtherType, MacAddress},
         icmp::{Icmp4, IcmpType},
         ip::{IpProtocol, Ipv4, Ipv6},
+        padding::Padding,
         raw::Raw,
         tcp::{Tcp, TcpFlags, TcpOption},
         udp::Udp,
