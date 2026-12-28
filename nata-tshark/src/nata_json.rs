@@ -1,15 +1,9 @@
 use crate::layer_fields::{set_field, set_layer_fields, JsonFields};
 use nata::{
     datalink::pcapfile::{CapturePacket, CaptureReader},
-    layer::{
-        ether::Ether,
-        ip::{Ipv4, Ipv6},
-        raw::Raw,
-        udp::Udp,
-    },
+    layer::{raw::Raw, udp::Udp},
     packet::{Packet, Parser},
 };
-use pcap_file::DataLink;
 use serde_json::Value;
 use std::{fmt::Write, path::Path};
 
@@ -29,21 +23,22 @@ pub(crate) fn read_capture(path: &Path) -> Result<Vec<CapturePacket>, String> {
 }
 
 fn parse_packet(parser: &Parser, capture_packet: &CapturePacket) -> Result<Packet, String> {
-    let data = capture_packet.data.as_slice();
-    let parsed = match capture_packet.link_type {
-        DataLink::ETHERNET => parser.parse::<Ether>(data),
-        DataLink::IPV4 => parser.parse::<Ipv4>(data),
-        DataLink::IPV6 => parser.parse::<Ipv6>(data),
-        DataLink::RAW => match data.first().map(|byte| byte >> 4) {
-            Some(4) => parser.parse::<Ipv4>(data),
-            Some(6) => parser.parse::<Ipv6>(data),
-            Some(version) => return Err(format!("unsupported raw IP version {version}")),
-            None => return Err("empty raw packet".to_string()),
-        },
-        link_type => return Err(format!("unsupported link type {link_type:?}")),
-    };
-
-    parsed.map_err(|error| format!("Nata packet parse failed: {error:?}"))
+    let packet = capture_packet
+        .decode(parser)
+        .map_err(|error| format!("Nata packet parse failed: {error:?}"))?;
+    // An opaque frame cannot establish protocol equivalence, even if only
+    // frame metadata is present in the reference projection.
+    if packet
+        .iter()
+        .next()
+        .is_some_and(|layer| layer.as_any().is::<Raw>())
+    {
+        return Err(format!(
+            "unsupported link type {:?}",
+            capture_packet.link_type
+        ));
+    }
+    Ok(packet)
 }
 
 pub(crate) fn render_json(capture: &[CapturePacket]) -> Result<Value, String> {
@@ -105,6 +100,7 @@ fn packet_fields(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use nata::{datalink::pcapfile::DataLink, layer::ip::Ipv4};
     use serde_json::json;
 
     #[test]

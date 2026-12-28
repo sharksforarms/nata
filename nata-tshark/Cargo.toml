@@ -12,5 +12,4 @@ publish = false
 clap = { version = "4", features = ["derive"] }
 deku = "0.20"
 nata = { path = "..", default-features = false, features = ["std"] }
-pcap-file = "2.0"
 serde_json = "1"

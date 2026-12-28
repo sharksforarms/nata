@@ -204,3 +204,36 @@ fn temporary_capture_path(extension: &str) -> PathBuf {
         std::process::id()
     ))
 }
+
+#[test]
+fn ip_capture_records_decode_using_the_declared_link_type() {
+    use nata::{datalink::pcapfile::CaptureRecord, prelude::*};
+    for (ip, link, summary) in [
+        (
+            (Ipv4::default() / Udp::default())
+                .finalize_into_bytes()
+                .unwrap(),
+            DataLink::IPV4,
+            "Ipv4 / Udp",
+        ),
+        (
+            (Ipv6::default() / Udp::default())
+                .finalize_into_bytes()
+                .unwrap(),
+            DataLink::IPV6,
+            "Ipv6 / Udp",
+        ),
+    ] {
+        for link_type in [link, DataLink::RAW] {
+            let record = CaptureRecord {
+                timestamp: std::time::Duration::ZERO,
+                original_len: ip.len() as u32,
+                link_type,
+                data: Cow::Borrowed(&ip),
+            };
+            let packet = record.decode(&Parser::new()).unwrap();
+            assert_eq!(packet.summary(), summary);
+            assert_eq!(packet.to_bytes().unwrap(), ip);
+        }
+    }
+}

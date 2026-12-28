@@ -1,7 +1,11 @@
 //! PCAP and PCAPNG streams. Copy records directly to preserve metadata and original bytes.
 use super::{DataLinkError, PacketRead, PacketWrite};
 use crate::{
-    layer::{ether::Ether, raw::Raw},
+    layer::{
+        ether::Ether,
+        ip::{Ipv4, Ipv6},
+        raw::Raw,
+    },
     Packet, PacketError, Parser,
 };
 use flate2::read::MultiGzDecoder;
@@ -30,13 +34,35 @@ pub struct CaptureRecord<'a> {
     pub data: Cow<'a, [u8]>,
 }
 
-impl CaptureRecord<'_> {
-    /// Decode Ethernet records and preserve other link types as raw layers.
+pub(super) fn decode_frame(
+    parser: &Parser,
+    link: DataLink,
+    data: &[u8],
+) -> Result<Packet, PacketError> {
+    match link {
+        DataLink::ETHERNET => parser.parse::<Ether>(data),
+        DataLink::IPV4 => parser.parse::<Ipv4>(data),
+        DataLink::IPV6 => parser.parse::<Ipv6>(data),
+        DataLink::RAW => match data.first().map(|b| b >> 4) {
+            Some(4) => parser.parse::<Ipv4>(data),
+            Some(6) => parser.parse::<Ipv6>(data),
+            _ => parser.parse::<Raw>(data),
+        },
+        _ => parser.parse::<Raw>(data),
+    }
+}
+
+impl CapturePacket {
+    /// Decode with the capture link type, preserving unsupported frames as raw bytes.
     pub fn decode(&self, parser: &Parser) -> Result<Packet, PacketError> {
-        match self.link_type {
-            DataLink::ETHERNET => parser.parse::<Ether>(&self.data),
-            _ => parser.parse::<Raw>(&self.data),
-        }
+        decode_frame(parser, self.link_type, &self.data)
+    }
+}
+
+impl CaptureRecord<'_> {
+    /// Decode with the capture link type, preserving unsupported frames as raw bytes.
+    pub fn decode(&self, parser: &Parser) -> Result<Packet, PacketError> {
+        decode_frame(parser, self.link_type, &self.data)
     }
 
     /// Retain a record after advancing the reader.
@@ -390,10 +416,7 @@ impl PacketRead for CaptureReader {
         let filename = self.filename.as_str();
         let packet_parser = &self.packet_parser;
         let packet = with_next_capture_packet(filename, &mut self.reader, |link_type, _, data| {
-            Ok(match link_type {
-                DataLink::ETHERNET => packet_parser.parse::<Ether>(data)?,
-                _ => packet_parser.parse::<Raw>(data)?,
-            })
+            Ok(decode_frame(packet_parser, link_type, data)?)
         })?;
         packet.ok_or(DataLinkError::Eof)
     }
