@@ -32,11 +32,22 @@ pub enum TcpOption {
     #[deku(id = "0x01")]
     NOP,
     #[deku(id = "0x02")]
-    MSS { length: u8, value: u16 },
+    MSS {
+        #[deku(assert_eq = "4")]
+        length: u8,
+        value: u16,
+    },
     #[deku(id = "0x03")]
-    WScale { length: u8, value: u8 },
+    WScale {
+        #[deku(assert_eq = "3")]
+        length: u8,
+        value: u8,
+    },
     #[deku(id = "0x04")]
-    SAckOK { length: u8 },
+    SAckOK {
+        #[deku(assert_eq = "2")]
+        length: u8,
+    },
     #[deku(id = "0x05")]
     SAck {
         #[deku(update = "{u8::try_from(
@@ -45,14 +56,17 @@ pub enum TcpOption {
             .and_then(|v| v.checked_add(2))
             .ok_or_else(|| DekuError::Parse(\"overflow when parsing SAckData length\".into()))?
         )?}")]
+        #[deku(assert = "*length >= 10 && (*length - 2) % 8 == 0")]
         length: u8,
-        #[deku(
-            count = "length.checked_sub(2).and_then(|v| v.checked_div(8)).ok_or_else(|| DekuError::Parse(\"overflow when parsing SAckData vec\".into()))?"
-        )]
+        #[deku(count = "(*length - 2) / 8")]
         value: Vec<SAckData>,
     },
     #[deku(id = "0x08")]
-    Timestamp { length: u8, value: TimestampData },
+    Timestamp {
+        #[deku(assert_eq = "10")]
+        length: u8,
+        value: TimestampData,
+    },
 }
 
 #[cfg(test)]
@@ -61,12 +75,26 @@ mod tests {
     use hexlit::hex;
     use rstest::rstest;
 
+    #[test]
+    fn rejects_malformed_option_lengths() {
+        for bytes in [
+            &hex!("0201BBAA")[..],
+            &hex!("0301AA"),
+            &hex!("0401"),
+            &hex!("0809d3845879407337de"),
+            &hex!("0502"),
+            &hex!("050be4d6c0f0e4d6cba000"),
+        ] {
+            assert!(TcpOption::from_bytes((bytes, 0)).is_err(), "{:?}", bytes);
+        }
+    }
+
     #[rstest(input, expected,
         case(&hex!("00"), TcpOption::EOL),
         case(&hex!("01"), TcpOption::NOP),
-        case(&hex!("0201BBAA"), TcpOption::MSS { length: 0x01, value: 0xBBAA }),
-        case(&hex!("0301AA"), TcpOption::WScale { length: 0x01, value: 0xAA }),
-        case(&hex!("0401"), TcpOption::SAckOK { length: 0x01 }),
+        case(&hex!("0204BBAA"), TcpOption::MSS { length: 4, value: 0xBBAA }),
+        case(&hex!("0303AA"), TcpOption::WScale { length: 3, value: 0xAA }),
+        case(&hex!("0402"), TcpOption::SAckOK { length: 2 }),
         case(&hex!("050ae4d6c0f0e4d6cba0"), TcpOption::SAck {
             length: 10,
             value: vec![SAckData { begin: 3839279344, end: 3839282080 }]
@@ -81,7 +109,7 @@ mod tests {
 
 
         // Errors
-        #[should_panic(expected = "Parse(\"overflow when parsing SAckData vec\")")]
+        #[should_panic(expected = "Assertion")]
         case::sack_length_underflow(&hex!("0500e4d6c0f0e4d6cba0"), TcpOption::EOL),
     )]
     fn test_tcp_option(input: &[u8], expected: TcpOption) {
