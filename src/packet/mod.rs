@@ -405,6 +405,10 @@ pub struct Parser {
 
 impl Parser {
     /// Create a packet parser with default bindings.
+    ///
+    /// IPv4 fragment bodies stay in [Raw], including the first fragment.
+    /// The parser does not reassemble datagrams. If a capture ends early
+    /// but the headers decode, use [Packet::validate] to detect missing bytes.
     pub fn new() -> Self {
         Parser::default()
     }
