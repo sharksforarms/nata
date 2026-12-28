@@ -43,7 +43,8 @@ pub struct Ether {
     /// Source mac address
     pub src: MacAddress,
 
-    /// Protocl type of the payload
+    /// Ethernet II protocol or IEEE 802.3 payload length
+    #[deku(assert = "ether_type.get().in_range()")]
     pub ether_type: Field<EtherType>,
 }
 
@@ -58,6 +59,12 @@ impl Ether {
             dst,
             ether_type: Field::auto(EtherType::IPv4),
         }
+    }
+
+    /// Use IEEE 802.3 framing and compute the length from the payload.
+    pub fn ieee8023(mut self) -> Self {
+        self.ether_type = Field::auto(EtherType::Length(0));
+        self
     }
 
     /// Set the source MAC address.
@@ -82,12 +89,32 @@ impl Ether {
 impl PacketLayer for Ether {
     automatic_fields!(ether_type);
 
-    fn accepts_padding(&self, inner: &dyn PacketLayer) -> bool {
-        use super::ip::{Ipv4, Ipv6};
-        inner.as_any().is::<Ipv4>() || inner.as_any().is::<Ipv6>()
+    fn payload_len(&self) -> Result<Option<usize>, LayerError> {
+        Ok(match self.ether_type.get() {
+            EtherType::Length(len) => Some(usize::from(len)),
+            _ => None,
+        })
     }
 
-    fn finalize(&mut self, _prev: Layers<'_>, _next: Layers<'_>) -> Result<(), LayerError> {
+    fn allows_frame_padding(&self) -> bool {
+        matches!(self.ether_type.get(), EtherType::Length(_))
+    }
+
+    fn accepts_padding(&self, inner: &dyn PacketLayer) -> bool {
+        use super::ip::{Ipv4, Ipv6};
+        !self.allows_frame_padding() && (inner.as_any().is::<Ipv4>() || inner.as_any().is::<Ipv6>())
+    }
+
+    fn finalize(&mut self, _prev: Layers<'_>, next: Layers<'_>) -> Result<(), LayerError> {
+        if self.ether_type.is_auto() && self.allows_frame_padding() {
+            let len = next.encoded_len()?;
+            if len > 1500 {
+                return Err(LayerError::Finalize(
+                    "IEEE 802.3 payload exceeds 1500 bytes".into(),
+                ));
+            }
+            self.ether_type.resolve(EtherType::Length(len as u16));
+        }
         Ok(())
     }
 

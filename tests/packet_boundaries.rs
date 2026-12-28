@@ -276,3 +276,88 @@ fn custom_outer_layer_can_accept_padding() -> Result<(), PacketError> {
     assert_eq!(packet.to_bytes()?, b"\0\x05hellotail");
     Ok(())
 }
+
+#[test]
+fn ethernet_length_and_type_ranges_round_trip() -> Result<(), PacketError> {
+    for (word, expected) in [
+        (0u16, EtherType::Length(0)),
+        (4, EtherType::Length(4)),
+        (512, EtherType::Length(512)),
+        (1500, EtherType::Length(1500)),
+        (1501, EtherType::Reserved(1501)),
+        (1535, EtherType::Reserved(1535)),
+        (1536, EtherType::NS),
+    ] {
+        let mut bytes = vec![0; 12];
+        bytes.extend(word.to_be_bytes());
+        bytes.resize(14 + usize::from(word), 0xcc);
+        bytes.extend(b"tail");
+        let packet = parse(&bytes)?;
+        assert_eq!(packet.get::<Ether>().unwrap().ether_type.get(), expected);
+        if word <= 1500 {
+            assert_eq!(
+                packet.payload().unwrap_or_default(),
+                &bytes[14..bytes.len() - 4]
+            );
+            assert_eq!(packet.get::<Padding>().unwrap().data, b"tail");
+        } else {
+            assert_eq!(packet.payload(), Some(&bytes[14..]));
+            assert!(!packet.has::<Padding>());
+        }
+        packet.validate()?;
+        assert_eq!(packet.to_bytes()?, bytes);
+    }
+    Ok(())
+}
+
+#[test]
+fn ethernet_length_excludes_padding_after_edits() -> Result<(), PacketError> {
+    let bytes = (Ether::default().ieee8023() / Raw::new(b"abc") / Padding::new(b"pad"))
+        .finalize_into_bytes()?;
+    assert_eq!(&bytes[12..], b"\x00\x03abcpad");
+    let mut packet = parse(&bytes)?;
+    assert_eq!(packet.payload(), Some(&b"abc"[..]));
+    packet.set_payload(b"longer").finalize()?;
+    assert_eq!(
+        packet.get::<Ether>().unwrap().ether_type.get(),
+        EtherType::Length(3)
+    );
+    packet.enable_auto_fields().finalize()?;
+    packet.validate()?;
+    assert_eq!(&packet.to_bytes()?[12..], b"\x00\x06longerpad");
+    assert!(matches!(
+        Parser::new().max_layers(2).parse::<Ether>(&bytes),
+        Err(PacketError::LayerLimit(2))
+    ));
+    assert!(matches!(
+        Parser::without_bindings().parse::<Ether>(&bytes),
+        Err(PacketError::TrailingData(6))
+    ));
+    Ok(())
+}
+
+#[test]
+fn ethernet_length_handles_truncation_and_overrides() -> Result<(), PacketError> {
+    let explicit = Ether::default().ether_type(EtherType::Length(5));
+    let bytes = (explicit / Raw::new(b"abc")).finalize_into_bytes()?;
+    assert_eq!(&bytes[12..], b"\x00\x05abc");
+    let packet = parse(&bytes)?;
+    assert_eq!(packet.payload(), Some(&b"abc"[..]));
+    assert_eq!(packet.to_bytes()?, bytes);
+    assert!(matches!(
+        packet.validate(),
+        Err(PacketError::InvalidField {
+            index: 0,
+            field: "length"
+        })
+    ));
+    assert!((Ether::default().ieee8023() / Raw::new([0; 1501]))
+        .finalize_into_bytes()
+        .is_err());
+    assert!(
+        (Ether::default().ether_type(EtherType::Length(1501)) / Raw::new(b"x"))
+            .finalize_into_bytes()
+            .is_err()
+    );
+    Ok(())
+}

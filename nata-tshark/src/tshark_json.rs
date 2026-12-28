@@ -37,7 +37,6 @@ const TSHARK_IGNORE_FIELDS: &[&str] = &[
     "eth.dst.*",
     "eth.dst_resolved",
     "eth.ig",
-    "eth.len",
     "eth.lg",
     "eth.padding*",
     "eth.src.*",

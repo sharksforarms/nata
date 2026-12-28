@@ -80,7 +80,7 @@ asterix-probe.pcap pass
 asterix_coverage.pcap.gz pass
 at-copy.pcap xfail:unsupported
 at_coverage.pcap.gz xfail:unsupported
-at_ldf_coverage.pcap.gz xfail:mismatch
+at_ldf_coverage.pcap.gz pass
 at_rl_coverage.pcap.gz pass
 atalk-ddp-macip.pcap pass
 atalk_coverage.pcapng.gz xfail:unsupported
@@ -88,10 +88,10 @@ ath-negative-lengths.pcap pass
 ath_coverage.pcap.gz pass
 atm_coverage.pcapng.gz xfail:unsupported
 atmtcp_coverage.pcap.gz pass
-atn_cm_coverage.pcap.gz xfail:mismatch
-atn_cpdlc_coverage.pcap.gz xfail:mismatch
-atn_sl_coverage.pcap.gz xfail:mismatch
-atn_ulcs_coverage.pcap.gz xfail:mismatch
+atn_cm_coverage.pcap.gz pass
+atn_cpdlc_coverage.pcap.gz pass
+atn_sl_coverage.pcap.gz pass
+atn_ulcs_coverage.pcap.gz pass
 auto_rp_coverage.pcap.gz pass
 autosar_ipdum_coverage.pcapng.gz xfail:unsupported
 autosar_nm_coverage.pcapng.gz xfail:unsupported
@@ -124,7 +124,7 @@ ax4000_coverage.pcap.gz pass
 ayiya_coverage.pcap.gz xfail:mismatch
 babel_coverage.pcap.gz xfail:mismatch
 bacapp_coverage.pcap.gz pass
-bacnet_coverage.pcap.gz xfail:mismatch
+bacnet_coverage.pcap.gz pass
 banana_coverage.pcap.gz pass
 bat_coverage.pcap.gz xfail:mismatch
 batadv-tt-vlan.pcap pass
@@ -159,7 +159,7 @@ bmc_coverage.pcap.gz xfail:unsupported
 bmp_coverage.pcap.gz pass
 bofl_coverage.pcap.gz pass
 bootparams_coverage.pcap.gz pass
-bpdu_coverage.pcap.gz xfail:mismatch
+bpdu_coverage.pcap.gz pass
 bpq_coverage.pcap.gz xfail:mismatch
 bpsec_coverage.pcap.gz pass
 bpv6_coverage.pcap.gz pass
@@ -240,7 +240,7 @@ cbrs_oids_coverage.pcap.gz xfail:unsupported
 ccid_coverage.pcap.gz xfail:unsupported
 ccsds_sp_coverage.pcap.gz pass
 cdma2k_coverage.pcap.gz pass
-cdp_coverage.pcap.gz xfail:mismatch
+cdp_coverage.pcap.gz pass
 cdt_coverage.pcap.gz xfail:unsupported
 celestron_aux_starsense.pcapng.gz xfail:unsupported
 cell_broadcast_coverage.pcap.gz xfail:unsupported
@@ -250,7 +250,7 @@ ceph_pdu_state.pcap.gz pass
 cesoeth_coverage.pcap.gz pass
 cfdp_coverage.pcap.gz pass
 cfm_coverage.pcap.gz pass
-cgmp_coverage.pcap.gz xfail:mismatch
+cgmp_coverage.pcap.gz pass
 challenge01_ooo_stream.pcapng.gz pass
 chargen_coverage.pcap.gz pass
 charging_ase_coverage.pcap.gz xfail:unsupported
@@ -258,7 +258,7 @@ chdlc_coverage.pcapng.gz xfail:unsupported
 cigi_coverage.pcap.gz pass
 cigi_symbols.pcapng.gz xfail:unsupported
 cimd_coverage.pcap.gz pass
-cimetrics_coverage.pcap.gz xfail:mismatch
+cimetrics_coverage.pcap.gz pass
 cip_coverage.pcap.gz pass
 cip_fwdopen_state.pcap.gz pass
 cipmotion_coverage.pcap.gz pass
@@ -267,9 +267,9 @@ cisco_erspan_coverage.pcapng.gz xfail:mismatch
 cisco_fp_mim_coverage.pcapng.gz xfail:mismatch
 cisco_fp_mim_nesting.pcap.gz xfail:mismatch
 cisco_marker_coverage.pcap.gz pass
-cisco_mcp_coverage.pcap.gz xfail:mismatch
+cisco_mcp_coverage.pcap.gz pass
 cisco_metadata_coverage.pcap.gz xfail:mismatch
-cisco_oui_coverage.pcap.gz xfail:mismatch
+cisco_oui_coverage.pcap.gz pass
 cisco_sm_coverage.pcap.gz pass
 cisco_ttag_coverage.pcap.gz xfail:mismatch
 cisco_wids_coverage.pcap.gz pass
@@ -282,7 +282,7 @@ classicstun_late_request.pcap.gz pass
 clearcase_coverage.pcap.gz pass
 clip_coverage.pcap.gz xfail:unsupported
 clique_rm_coverage.pcap.gz pass
-clnp_coverage.pcap.gz xfail:mismatch
+clnp_coverage.pcap.gz pass
 cmip_coverage.pcap.gz xfail:unsupported
 cmip_tcap.pcap.gz xfail:unsupported
 cmp_coverage.pcap.gz pass
@@ -358,7 +358,7 @@ dcerpc_budb_coverage.pcap.gz pass
 dcerpc_butc_coverage.pcap.gz pass
 dcerpc_clusapi_coverage.pcap.gz pass
 dcerpc_conv_coverage.pcap.gz pass
-dcerpc_coverage.pcap.gz xfail:mismatch
+dcerpc_coverage.pcap.gz pass
 dcerpc_dce_small2_coverage.pcap.gz pass
 dcerpc_dce_small3_coverage.pcap.gz pass
 dcerpc_dce_small_coverage.pcap.gz pass
@@ -524,7 +524,7 @@ dtn_udpcl_bpv7_bpsec_cose_sign1_ec.pcap pass
 dtn_udpcl_bpv7_eid_schemes.pcap pass
 dtn_udpcl_bpv7_ipn_3comp.pcap pass
 dtn_udpcl_bpv7_ipn_invalid.pcap pass
-dtp_coverage.pcap.gz xfail:mismatch
+dtp_coverage.pcap.gz pass
 dtpt_coverage.pcap.gz pass
 dua_coverage.pcap.gz pass
 dvb-ci_UV1_0000.pcap xfail:unsupported
@@ -568,7 +568,7 @@ egfx_coverage.pcapng.gz xfail:unsupported
 egfx_coverage_errors.pcapng.gz xfail:unsupported
 ehdlc_coverage.pcap.gz xfail:unsupported
 ehs_coverage.pcap.gz xfail:unsupported
-eigrp_coverage.pcap.gz xfail:mismatch
+eigrp_coverage.pcap.gz pass
 eiss_coverage.pcap.gz xfail:unsupported
 elasticsearch_coverage.pcap.gz pass
 elcom_coverage.pcap.gz pass
@@ -595,7 +595,7 @@ erldp_flags.pcap pass
 erldp_old_tags.pcap pass
 erldp_record.pcap pass
 esio_coverage.pcap.gz pass
-esis_coverage.pcap.gz xfail:mismatch
+esis_coverage.pcap.gz pass
 esp-bug-12671.pcapng.gz pass
 esp_dsb_bad_keylen_cbc.pcapng.gz pass
 esp_dsb_bad_keylen_gcm.pcapng.gz pass
@@ -621,7 +621,7 @@ exablaze_coverage.pcap.gz xfail:mismatch
 exec_coverage.pcap.gz pass
 exported_pdu_coverage.pcap.gz xfail:unsupported
 exported_pdu_tls_coverage.pcapng.gz xfail:unsupported
-extreme_coverage.pcap.gz xfail:mismatch
+extreme_coverage.pcap.gz pass
 extreme_exeh_coverage.pcap.gz xfail:mismatch
 extrememesh_coverage.pcap.gz pass
 f1ap_coverage.pcap.gz pass
@@ -648,7 +648,7 @@ fcsb3_coverage.pcap.gz pass
 fcsp_coverage.pcap.gz pass
 fcswils_coverage.pcap.gz pass
 fddi_coverage.pcapng.gz xfail:unsupported
-fefd_coverage.pcap.gz xfail:mismatch
+fefd_coverage.pcap.gz pass
 ff_coverage.pcap.gz pass
 file_file_coverage.pcapng.gz xfail:unsupported
 file_pcap_coverage.pcap.gz xfail:capture
@@ -663,7 +663,7 @@ flip_coverage.pcap.gz pass
 fmp_coverage.pcap.gz pass
 fmp_notify_coverage.pcap.gz pass
 fmtp_coverage.pcap.gz pass
-force10_oui_coverage.pcap.gz xfail:mismatch
+force10_oui_coverage.pcap.gz pass
 forces_coverage.pcapng.gz xfail:unsupported
 fortinet_fgcp_coverage.pcap.gz xfail:mismatch
 fortinet_fgcp_robust.pcap.gz pass
@@ -672,7 +672,7 @@ fortinet_sso_fortigate.pcap pass
 fortinet_sso_fortigate_tls.pcapng pass
 fortinet_sso_ipv6.pcap pass
 fortinet_sso_tls.pcapng pass
-foundry_coverage.pcap.gz xfail:mismatch
+foundry_coverage.pcap.gz pass
 fp_hint_coverage.pcap.gz xfail:unsupported
 fp_mux_coverage.pcap.gz pass
 fpp_coverage.pcapng.gz xfail:unsupported
@@ -720,7 +720,7 @@ gmr1_common_coverage.pcap.gz pass
 gmr1_dtap_coverage.pcap.gz pass
 gmr1_rach_coverage.pcap.gz pass
 gmr1_rr_coverage.pcap.gz pass
-gmrp_coverage.pcap.gz xfail:mismatch
+gmrp_coverage.pcap.gz pass
 gnutella_coverage.pcap.gz pass
 gob/array_bool.pcap pass
 gob/array_int.pcap pass
@@ -806,7 +806,7 @@ gue.pcapng.gz xfail:mismatch
 gue_coverage.pcap.gz xfail:mismatch
 gvcp_coverage.pcap.gz pass
 gvcp_reqid_walk.pcap.gz pass
-gvrp_coverage.pcap.gz xfail:mismatch
+gvrp_coverage.pcap.gz pass
 gvsp_coverage.pcap.gz pass
 h1_coverage.pcap.gz pass
 h221_nonstd_coverage.pcap.gz pass
@@ -868,11 +868,11 @@ homeplug_av_vendor_vertexcom_coverage.pcap.gz pass
 homeplug_coverage.pcap.gz pass
 homepna_coverage.pcap.gz xfail:mismatch
 hp_erm_coverage.pcap.gz pass
-hpext_coverage.pcap.gz xfail:mismatch
+hpext_coverage.pcap.gz pass
 hpfeeds_coverage.pcap.gz pass
 hpfeeds_stats_channels.pcap.gz pass
-hpsw_coverage.pcap.gz xfail:mismatch
-hpteam_coverage.pcap.gz xfail:mismatch
+hpsw_coverage.pcap.gz pass
+hpteam_coverage.pcap.gz pass
 hsfz_coverage.pcap.gz pass
 hsms_coverage.pcap.gz pass
 hsms_unknown_format.pcap.gz pass
@@ -911,7 +911,7 @@ hyperscsi_coverage.pcap.gz pass
 i1d3_coverage.pcapng.gz xfail:unsupported
 i2c-transport-edge.pcapng xfail:unsupported
 i2c_coverage.pcapng.gz xfail:unsupported
-iana_oui_coverage.pcap.gz xfail:mismatch
+iana_oui_coverage.pcap.gz pass
 iapp_coverage.pcap.gz pass
 iax2_coverage.pcapng.gz pass
 icap_coverage.pcapng.gz pass
@@ -929,7 +929,7 @@ idmp_coverage.pcap.gz pass
 idmp_twopass.pcap.gz pass
 idn_coverage.pcap.gz pass
 idp_coverage.pcapng.gz xfail:unsupported
-idrp_coverage.pcap.gz xfail:mismatch
+idrp_coverage.pcap.gz pass
 iec104_coverage.pcap.gz pass
 iec104_reasm_null_tvb.pcap.gz pass
 ieee1609dot2_coverage.pcapng.gz xfail:unsupported
@@ -1022,7 +1022,7 @@ ipv6.pcap pass
 ipv6_coverage.pcapng.gz xfail:unsupported
 ipvs_syncd_coverage.pcap.gz pass
 ipx_coverage.pcapng.gz xfail:unsupported
-ipx_rip.pcap xfail:mismatch
+ipx_rip.pcap pass
 ipxwan_coverage.pcap.gz pass
 irc_coverage.pcap.gz pass
 irda_coverage.pcapng.gz xfail:unsupported
@@ -1031,12 +1031,12 @@ iscsi_coverage.pcap.gz pass
 isdn_sup_coverage.pcap.gz xfail:unsupported
 iser_coverage.pcapng.gz pass
 isi_coverage.pcap.gz pass
-isis_clv_coverage.pcap.gz xfail:mismatch
-isis_coverage.pcap.gz xfail:mismatch
-isis_hello_coverage.pcap.gz xfail:mismatch
-isis_lsp_coverage.pcap.gz xfail:mismatch
+isis_clv_coverage.pcap.gz pass
+isis_coverage.pcap.gz pass
+isis_hello_coverage.pcap.gz pass
+isis_lsp_coverage.pcap.gz pass
 isis_null_data.pcap.gz xfail:unsupported
-isis_snp_coverage.pcap.gz xfail:mismatch
+isis_snp_coverage.pcap.gz pass
 isis_subtlv_fanout.pcap.gz pass
 isl_coverage.pcap.gz xfail:mismatch
 ismacryp_coverage.pcap.gz pass
@@ -1150,7 +1150,7 @@ lnpdqp_coverage.pcap.gz pass
 log3gpp_coverage.pcap.gz xfail:unsupported
 logcat_coverage.pcap.gz xfail:unsupported
 logcat_text_coverage.pcap.gz xfail:unsupported
-logistics_multicast.pcapng xfail:mismatch
+logistics_multicast.pcapng pass
 logotypecertextn_coverage.pcap.gz pass
 lon_coverage.pcap.gz pass
 loop_coverage.pcap.gz pass
@@ -1194,7 +1194,7 @@ marker_coverage.pcap.gz pass
 masque.pcapng.gz xfail:mismatch
 mate_coverage.pcap.gz pass
 matter_coverage.pcapng.gz xfail:unsupported
-mausb_coverage.pcapng.gz xfail:mismatch
+mausb_coverage.pcapng.gz pass
 mbim_coverage.pcap.gz xfail:unsupported
 mbim_pairlist_bound.pcap.gz xfail:unsupported
 mbtcp_coverage.pcapng.gz xfail:unsupported
@@ -1352,12 +1352,12 @@ ncp_sss_coverage.pcap.gz pass
 ncs_coverage.pcap.gz pass
 ncsi_coverage.pcapng.gz pass
 ndmp_coverage.pcap.gz pass
-ndp_coverage.pcapng.gz xfail:mismatch
+ndp_coverage.pcapng.gz pass
 ndps_coverage.pcap.gz pass
 negoex_coverage.pcapng.gz xfail:unsupported
 negoex_offset_wrap.pcapng.gz xfail:unsupported
 netanalyzer_coverage.pcapng.gz xfail:unsupported
-netbios_coverage.pcap.gz xfail:mismatch
+netbios_coverage.pcap.gz pass
 netdump_coverage.pcap.gz pass
 netflow_limits.pcap.gz pass
 netflow_tmpl_trunc.pcap.gz pass
@@ -1387,7 +1387,7 @@ nfsacl_coverage.pcap.gz pass
 nfsauth_coverage.pcap.gz pass
 ngap_coverage.pcapng.gz xfail:unsupported
 ngap_ie_recursion.pcap.gz pass
-nhrp_coverage.pcap.gz xfail:mismatch
+nhrp_coverage.pcap.gz pass
 nisplus_coverage.pcap.gz pass
 nist_csor_coverage.pcap.gz pass
 nlm_coverage.pcap.gz pass
@@ -1411,7 +1411,7 @@ nsh_coverage.pcap.gz xfail:mismatch
 nsip_coverage.pcap.gz pass
 nsip_reproducers.pcap.gz pass
 nsrp_coverage.pcap.gz pass
-nt_oui_coverage.pcap.gz xfail:mismatch
+nt_oui_coverage.pcap.gz pass
 nt_tpcp_coverage.pcap.gz pass
 ntlmssp-av-flags.pcapng pass
 ntlmssp_coverage.pcapng.gz xfail:unsupported
@@ -1505,7 +1505,7 @@ opcua-signed.pcapng pass
 opcua_big_message.pcapng xfail:mismatch
 opcua_brainp384_aesgcm.pcapng xfail:mismatch
 opcua_brainp384_chachapoly.pcapng xfail:mismatch
-opcua_coverage.pcap.gz xfail:mismatch
+opcua_coverage.pcap.gz pass
 opcua_coverage_infomodel.pcap.gz pass
 opcua_coverage_regress.pcap.gz pass
 opcua_eccp384_aesgcm.pcapng xfail:mismatch
@@ -1538,8 +1538,8 @@ osc_coverage.pcapng.gz xfail:unsupported
 osc_nesting.pcap.gz xfail:unsupported
 oscore_coverage.pcapng.gz xfail:unsupported
 osi_coverage.pcapng.gz xfail:unsupported
-osi_options_coverage.pcap.gz xfail:mismatch
-ositp_coverage.pcap.gz xfail:mismatch
+osi_options_coverage.pcap.gz pass
+ositp_coverage.pcap.gz pass
 osmo_trx_coverage.pcapng.gz xfail:unsupported
 ospf_coverage.pcap.gz pass
 ossp_coverage.pcapng.gz pass
@@ -1567,7 +1567,7 @@ pa-hbbackup_coverage.pcap.gz xfail:mismatch
 packclient_coverage.pcap.gz pass
 packet-h2-14_headers.pcapng pass
 packetbb_coverage.pcap.gz pass
-pagp_coverage.pcap.gz xfail:mismatch
+pagp_coverage.pcap.gz pass
 paltalk_coverage.pcap.gz pass
 pana_coverage.pcap.gz pass
 pana_seq_reuse.pcap.gz pass
@@ -1744,7 +1744,7 @@ reload-framing_coverage.pcapng.gz xfail:unsupported
 reload_coverage.pcap.gz pass
 reload_wrap.pcap.gz pass
 resp_coverage.pcap.gz pass
-retix-bpdu_coverage.pcap.gz xfail:mismatch
+retix-bpdu_coverage.pcap.gz pass
 retrans-tls.pcap pass
 rf4ce_nwk_coverage.pcap.gz xfail:unsupported
 rf4ce_profile_coverage.pcap.gz xfail:unsupported
@@ -1772,7 +1772,7 @@ rlm_coverage.pcap.gz pass
 rlogin_coverage.pcap.gz pass
 rmcp_coverage.pcap.gz pass
 rmi_coverage.pcap.gz pass
-rmp_coverage.pcap.gz xfail:mismatch
+rmp_coverage.pcap.gz pass
 rmt_alc_coverage.pcapng.gz xfail:unsupported
 rmt_fec_coverage.pcapng.gz xfail:unsupported
 rmt_lct_coverage.pcapng.gz xfail:unsupported
@@ -1798,7 +1798,7 @@ rpcap_coverage.pcapng.gz xfail:unsupported
 rpcrdma_coverage.pcapng.gz xfail:unsupported
 rpcrdma_readlist.pcapng.gz pass
 rpki_rtr_coverage.pcap.gz pass
-rpl_coverage.pcap.gz xfail:mismatch
+rpl_coverage.pcap.gz pass
 rpl_depth_leak.pcap.gz xfail:mismatch
 rquota_coverage.pcapng.gz xfail:unsupported
 rrc_coverage.pcapng.gz xfail:unsupported
@@ -1858,7 +1858,7 @@ s1ap_coverage.pcapng.gz xfail:unsupported
 s1ap_ie_nesting.pcap.gz pass
 s5066dts_coverage.pcapng.gz xfail:unsupported
 s5066sis_coverage.pcap.gz pass
-s7comm-fuzz.pcapng.gz xfail:mismatch
+s7comm-fuzz.pcapng.gz pass
 s7comm_coverage.pcap.gz pass
 s7comm_szl_ids_coverage.pcap.gz pass
 sabp_coverage.pcapng.gz pass
@@ -1938,7 +1938,7 @@ silabs_dch_coverage.pcapng.gz xfail:unsupported
 simple_coverage.pcap.gz pass
 simulcrypt_coverage.pcap.gz pass
 simulcrypt_state.pcapng.gz xfail:unsupported
-sinecap_coverage.pcap.gz xfail:mismatch
+sinecap_coverage.pcap.gz pass
 sip-rtp.pcapng pass
 sip.pcapng pass
 sip_coverage.pcapng.gz xfail:unsupported
@@ -2281,7 +2281,7 @@ tsp_coverage.pcap.gz pass
 tte_coverage.pcap.gz xfail:mismatch
 tte_pcf_coverage.pcap.gz xfail:mismatch
 ttl_coverage.pcap.gz pass
-turbocell_coverage.pcap.gz xfail:mismatch
+turbocell_coverage.pcap.gz pass
 turnchannel_coverage.pcap.gz pass
 tuxedo_coverage.pcap.gz pass
 twamp_coverage.pcap.gz pass
@@ -2303,7 +2303,7 @@ ubx_gps_l1_lnav_coverage.pcap.gz xfail:unsupported
 uci_coverage.pcapng.gz xfail:unsupported
 ucp_coverage.pcap.gz pass
 ucp_irastring.pcap.gz pass
-udld_coverage.pcap.gz xfail:mismatch
+udld_coverage.pcap.gz pass
 udp_coverage.pcapng.gz xfail:parse
 udp_depth_leak.pcap.gz pass
 udpcp_coverage.pcap.gz xfail:unsupported
@@ -2395,7 +2395,7 @@ vsock_coverage.pcap.gz xfail:unsupported
 vsomeip_coverage.pcapng.gz xfail:unsupported
 vsomeip_robust.pcap.gz xfail:unsupported
 vssmonitoring_coverage.pcap.gz xfail:mismatch
-vtp_coverage.pcap.gz xfail:mismatch
+vtp_coverage.pcap.gz pass
 vuze_dht_coverage.pcap.gz pass
 vxi11_coverage.pcap.gz pass
 vxlan_coverage.pcap.gz xfail:mismatch
@@ -2441,7 +2441,7 @@ wireguard_robust.pcap.gz pass
 wisun_coverage.pcapng.gz xfail:unsupported
 wlancap_coverage.pcap.gz xfail:unsupported
 wlancertextn_coverage.pcapng.gz xfail:unsupported
-wlccp_coverage.pcap.gz xfail:mismatch
+wlccp_coverage.pcap.gz pass
 wlccp_robust.pcap.gz pass
 wmio_coverage.pcap.gz pass
 wmio_robust.pcap.gz pass

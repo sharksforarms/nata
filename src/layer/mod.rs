@@ -119,6 +119,12 @@ pub trait PacketLayer: core::fmt::Debug + AsAny + LayerClone + Send + Sync + 'st
         Ok(None)
     }
 
+    /// Preserve bytes beyond this layer's own declared payload as padding
+    /// when it is the outermost frame. Padding is excluded from its length.
+    fn allows_frame_padding(&self) -> bool {
+        false
+    }
+
     /// Whether the outermost layer accepts padding after this directly
     /// encapsulated layer's declared payload. Other trailing bytes remain
     /// unconsumed. Only an accepting outer layer sees padding in `finalize`.

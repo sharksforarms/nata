@@ -8,3 +8,5 @@ ethernet-padding.pcap pass
 ipv4-first-fragment.pcap pass
 ipv4-middle-fragment.pcap pass
 ipv4-later-fragment.pcap pass
+ethernet-length.pcap pass
+ethernet-reserved.pcap pass

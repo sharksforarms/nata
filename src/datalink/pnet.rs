@@ -232,7 +232,8 @@ mod tests {
         struct Frame;
         impl DataLinkReceiver for Frame {
             fn next(&mut self) -> std::io::Result<&[u8]> {
-                Ok(&[0; 17])
+                // Ethernet II with three unparsed bytes. A zero length declares padding.
+                Ok(&[0xff; 17])
             }
         }
         let mut reader = PnetReader {

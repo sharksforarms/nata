@@ -526,9 +526,9 @@ impl Parser {
             if let Some(len) = payload_len {
                 // Keep short captures readable. Validation reports missing bytes.
                 end = offset + consumed + len.min(remaining.len());
-                if layers.len() == 1
-                    && end < input.len()
-                    && layers[0].accepts_padding(layer.as_ref())
+                if end < input.len()
+                    && ((layers.is_empty() && layer.allows_frame_padding())
+                        || (layers.len() == 1 && layers[0].accepts_padding(layer.as_ref())))
                 {
                     padding_start = Some(end);
                 }

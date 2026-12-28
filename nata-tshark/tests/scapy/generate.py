@@ -5,7 +5,7 @@ from pathlib import Path
 
 from scapy.layers.inet import ICMP, IP, TCP, UDP
 from scapy.layers.inet6 import IPv6
-from scapy.layers.l2 import Ether
+from scapy.layers.l2 import Dot3, Ether
 from scapy.utils import wrpcap
 
 
@@ -29,6 +29,9 @@ def cases():
     # Freeze IP and UDP lengths/checksums before appending Ethernet padding.
     frame = bytes(eth / ip / udp / b"hi")
     yield "ethernet-padding", Ether(frame.ljust(60, b"\x00"))
+    dot3 = Dot3(src=eth.src, dst=eth.dst) / b"\xfe\xfe\x03abc"
+    yield "ethernet-length", Dot3(bytes(dot3).ljust(60, b"\x00"))
+    yield "ethernet-reserved", Ether(src=eth.src, dst=eth.dst, type=1501) / bytes(46)
     # Keep fragments in separate captures so TShark cannot reassemble them.
     yield "ipv4-first-fragment", eth / IP(
         src=ip.src, dst=ip.dst, proto=17, flags="MF"

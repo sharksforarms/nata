@@ -64,6 +64,9 @@ pub(super) fn protocol(next: Option<&dyn PacketLayer>, v4: bool) -> Option<IpPro
 pub(super) fn infer_protocol(previous: &mut dyn PacketLayer, next: Option<&dyn PacketLayer>) {
     let previous = previous.as_any_mut();
     if let Some(ether) = previous.downcast_mut::<Ether>() {
+        if matches!(ether.ether_type.get(), EtherType::Length(_)) {
+            return;
+        }
         ether
             .ether_type
             .resolve(ether_type(next).unwrap_or(ether.ether_type.get()));

@@ -1,7 +1,7 @@
 use deku::prelude::DekuContainerWrite;
 use nata::layer::{
     capture::{LinuxSll, LinuxSll2, Loopback},
-    ether::Ether,
+    ether::{Ether, EtherType},
     icmp::{Icmp4, IcmpType},
     ip::{Ipv4, Ipv6},
     padding::Padding,
@@ -104,8 +104,16 @@ impl TsharkFields for Ether {
     fn set_fields(&self, fields: &mut JsonFields) -> Result<(), String> {
         set_field(fields, "eth.src", self.src.to_string());
         set_field(fields, "eth.dst", self.dst.to_string());
-        let ether_type = encoded_u16(&self.ether_type.get(), "Ethernet type")?;
-        set_field(fields, "eth.type", format!("0x{ether_type:04x}"));
+        match self.ether_type.get() {
+            EtherType::Length(length) => set_field(fields, "eth.len", length.to_string()),
+            EtherType::Reserved(word) => {
+                set_field(fields, "eth.invalid_lentype", format!("0x{word:04x}"))
+            }
+            kind => {
+                let word = encoded_u16(&kind, "Ethernet type")?;
+                set_field(fields, "eth.type", format!("0x{word:04x}"));
+            }
+        }
         Ok(())
     }
 }
