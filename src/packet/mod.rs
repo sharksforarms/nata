@@ -20,6 +20,7 @@ pub use validation::{Checksum, ChecksumStatus};
 #[derive(Debug, Default, Clone)]
 pub struct Packet {
     layers: Vec<LayerOwned>,
+    ethernet_trailer: Vec<u8>,
 }
 
 impl Packet {
@@ -37,11 +38,15 @@ impl Packet {
     pub fn from_layer<L: IntoLayer>(layer: L) -> Self {
         Self {
             layers: vec![layer.into_layer()],
+            ..Self::default()
         }
     }
 
     fn from_boxed_layers(layers: Vec<LayerOwned>) -> Self {
-        Self { layers }
+        Self {
+            layers,
+            ..Self::default()
+        }
     }
 
     /// Number of layers, including any terminal raw payload.
@@ -94,6 +99,12 @@ impl Packet {
         let old: Box<dyn core::any::Any> = self.layers.remove(index);
         self.invalidate();
         old.downcast::<T>().ok().map(|value| *value)
+    }
+
+    /// Captured bytes after the Ethernet frame's IP datagram, including any padding.
+    /// These bytes are preserved verbatim and excluded from protocol lengths and checksums.
+    pub fn ethernet_trailer(&self) -> &[u8] {
+        &self.ethernet_trailer
     }
 
     /// Borrow a terminal Raw payload, if present.
@@ -214,13 +225,16 @@ impl Packet {
     /// Size of the stored wire representation, in bytes.
     pub fn encoded_len(&self) -> Result<usize, PacketError> {
         self.iter().try_for_each(Self::check_ready)?;
-        Ok(crate::layer::utils::length_of_layers(&self.layers)?)
+        crate::layer::utils::length_of_layers(&self.layers)?
+            .checked_add(self.ethernet_trailer.len())
+            .ok_or_else(|| crate::LayerError::Finalize("encoded length overflow".into()).into())
     }
 
     /// Encode stored fields exactly. Unresolved automatic fields are an error.
     pub fn to_bytes(&self) -> Result<Vec<u8>, PacketError> {
-        self.iter().try_for_each(Self::check_ready)?;
-        Ok(crate::layer::utils::layers_to_bytes(&self.layers)?)
+        let mut bytes = Vec::new();
+        self.encode_into(&mut bytes)?;
+        Ok(bytes)
     }
 
     /// Append stored fields without recalculation. On error, discard appended bytes.
@@ -233,6 +247,8 @@ impl Packet {
         });
         if result.is_err() {
             buffer.truncate(start);
+        } else {
+            buffer.extend_from_slice(&self.ethernet_trailer);
         }
         result
     }
@@ -449,13 +465,15 @@ impl Parser {
             return Err(PacketError::ByteLimit(self.max_bytes));
         }
         let mut layers = vec![];
-        let mut rest = input;
+        let mut offset = 0;
+        let mut end = input.len();
+        let mut trailer_start = input.len();
         let mut decoder = Decoder::of::<T>();
         loop {
             if layers.len() >= self.max_layers {
                 return Err(PacketError::LayerLimit(self.max_layers));
             }
-            let offset = input.len() - rest.len();
+            let rest = &input[offset..end];
             let (remaining, layer) =
                 (decoder.decode)(rest).map_err(|source| PacketError::Parse {
                     layer: decoder.name,
@@ -465,7 +483,22 @@ impl Parser {
             if remaining.len() >= rest.len() && !remaining.is_empty() {
                 return Err(PacketError::NoProgress(offset));
             }
-            rest = remaining;
+            let consumed = rest.len() - remaining.len();
+            if let Some(payload_len) =
+                bindings::payload_len(layer.as_ref(), consumed, layers.len())?
+            {
+                // A capture may end before the advertised length. Keep the
+                // available bytes and let Packet::validate report the mismatch.
+                end = offset + consumed + payload_len.min(remaining.len());
+                if layers.len() == 1
+                    && TypeId::of::<T>() == TypeId::of::<Ether>()
+                    && (layer.as_any().is::<Ipv4>() || layer.as_any().is::<Ipv6>())
+                {
+                    trailer_start = end;
+                }
+            }
+            offset += consumed;
+            let rest = &input[offset..end];
             let next = if rest.is_empty() {
                 None
             } else {
@@ -484,7 +517,14 @@ impl Parser {
                 None => break,
             }
         }
-        Ok((rest, Packet::from_boxed_layers(layers)))
+        let mut packet = Packet::from_boxed_layers(layers);
+        // Only consume the trailer if the entire datagram was decoded. Otherwise
+        // return one contiguous remainder, including any link-layer bytes.
+        if offset == trailer_start {
+            packet.ethernet_trailer.extend_from_slice(&input[offset..]);
+            offset = input.len();
+        }
+        Ok((&input[offset..], packet))
     }
 }
 

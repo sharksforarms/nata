@@ -2386,10 +2386,10 @@ vnc_clipboard.pcap.gz pass
 vnc_coverage.pcap.gz pass
 vntag_coverage.pcapng.gz xfail
 vp8_coverage.pcap.gz pass
-vp9_coverage.pcap.gz xfail
+vp9_coverage.pcap.gz pass
 vpp_coverage.pcap.gz xfail
 vrrp_coverage.pcap.gz xfail
-vrt_coverage.pcap.gz xfail
+vrt_coverage.pcap.gz pass
 vsip_coverage.pcap.gz xfail
 vsock_coverage.pcap.gz xfail
 vsomeip_coverage.pcapng.gz xfail

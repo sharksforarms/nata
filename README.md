@@ -122,6 +122,16 @@ layer. Use `get_nth::<T>(n)` or `get_all_mut::<T>()` for repeated headers.
 `insert` and `replace` use zero-based layer indices. `set_payload` replaces
 a terminal `Raw` layer or appends one, preserving decoded application layers.
 
+IP and UDP lengths bound the bytes passed to each decoder. For Ethernet
+frames, `packet.ethernet_trailer()` exposes bytes after the IP datagram,
+including padding. Encoding preserves these bytes verbatim, even after edits.
+They are excluded from `payload()`, protocol lengths, and checksums.
+
+If a capture ends early but its headers can be decoded, `validate()` reports
+the length mismatch. The default parser leaves all IPv4 fragment bodies as
+`Raw`, including the first fragment. It does not reassemble datagrams or
+recalculate transport checksums from partial data.
+
 Live and offline PCAP readers report `PacketError::TrailingData` through
 `DataLinkError::PacketError` if a parser leaves bytes unread. With custom
 bindings, bind the remaining payload to `Raw` to keep it in the packet.

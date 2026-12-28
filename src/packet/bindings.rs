@@ -9,9 +9,9 @@ Documentation only module, listing the default layer bindings for [Parser](crate
 |-----------|------------------|------------
 | [Ether] | type == Ipv4 | [Ipv4]
 | [Ether] | type == Ipv6 | [Ipv6]
-| [Ipv4] | protocol == Tcp | [Tcp]
-| [Ipv4] | protocol == Udp | [Udp]
-| [Ipv4] | protocol == Icmp | [Icmp4]
+| [Ipv4] | unfragmented, protocol == Tcp | [Tcp]
+| [Ipv4] | unfragmented, protocol == Udp | [Udp]
+| [Ipv4] | unfragmented, protocol == Icmp | [Icmp4]
 | [Ipv6] | protocol == Tcp | [Tcp]
 | [Ipv6] | protocol == Udp | [Udp]
 
@@ -32,8 +32,33 @@ use crate::{
         udp::Udp,
         PacketLayer,
     },
-    packet::{Decoder, Parser},
+    packet::{Decoder, PacketError, Parser},
 };
+
+/// Length available to the next decoder, excluding the header just consumed.
+pub(super) fn payload_len(
+    layer: &dyn PacketLayer,
+    header_len: usize,
+    index: usize,
+) -> Result<Option<usize>, PacketError> {
+    let layer = layer.as_any();
+    let total = if let Some(ip) = layer.downcast_ref::<Ipv4>() {
+        ip.length.get()
+    } else if let Some(ip) = layer.downcast_ref::<Ipv6>() {
+        return Ok(Some(usize::from(ip.length.get())));
+    } else if let Some(udp) = layer.downcast_ref::<Udp>() {
+        udp.length.get()
+    } else {
+        return Ok(None);
+    };
+    usize::from(total)
+        .checked_sub(header_len)
+        .map(Some)
+        .ok_or(PacketError::InvalidField {
+            index,
+            field: "length",
+        })
+}
 
 pub(super) fn ether_type(next: Option<&dyn PacketLayer>) -> Option<EtherType> {
     let layer = next?.as_any();
@@ -91,6 +116,12 @@ pub(crate) fn create_packetparser() -> Parser {
         IpProtocol::UDP => Some(Decoder::of::<Udp>()),
         IpProtocol::ICMP => Some(Decoder::of::<Icmp4>()),
         _ => Some(Decoder::of::<Raw>()),
+    });
+
+    // Bindings run in reverse order. Even a first fragment may contain only
+    // part of a transport header, and its transport checksum covers all fragments.
+    pb.bind_layer(|ipv4: &Ipv4, _rest| {
+        (ipv4.offset != 0 || ipv4.flags & 1 != 0).then(Decoder::of::<Raw>)
     });
 
     pb.bind_layer(|ipv6: &Ipv6, _rest| match ipv6.next_header.get() {

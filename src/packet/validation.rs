@@ -26,7 +26,7 @@ pub struct Checksum {
 impl Packet {
     /// Check built-in protocol identifiers, versions, offsets and lengths without repair.
     pub fn validate(&self) -> Result<(), PacketError> {
-        let mut remaining = self.encoded_len()?;
+        let mut remaining = self.encoded_len()? - self.ethernet_trailer.len();
         for (index, layer) in self.iter().enumerate() {
             let len = layer.encoded_len()?;
             let invalid = |field| PacketError::InvalidField { index, field };

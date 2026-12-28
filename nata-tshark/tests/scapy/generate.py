@@ -29,7 +29,13 @@ def cases():
     # Freeze IP and UDP lengths/checksums before appending Ethernet padding.
     frame = bytes(eth / ip / udp / b"hi")
     yield "ethernet-padding", Ether(frame.ljust(60, b"\x00"))
-    # A later fragment has no TCP header, even though the IP protocol is TCP.
+    # Keep fragments in separate captures so TShark cannot reassemble them.
+    yield "ipv4-first-fragment", eth / IP(
+        src=ip.src, dst=ip.dst, proto=17, flags="MF"
+    ) / UDP(sport=50001, dport=50002, len=24, chksum=0x1234)
+    yield "ipv4-middle-fragment", eth / IP(
+        src=ip.src, dst=ip.dst, proto=17, flags="MF", frag=1
+    ) / b"abcdefgh"
     yield "ipv4-later-fragment", eth / IP(
         src=ip.src, dst=ip.dst, proto=6, frag=1
     ) / b"abcdefgh"

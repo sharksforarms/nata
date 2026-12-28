@@ -72,7 +72,7 @@ impl TsharkFields for Ipv4 {
         set_field(fields, "ip.len", self.length.get().to_string());
         set_field(fields, "ip.id", format!("0x{:04x}", self.identification));
         set_field(fields, "ip.flags", format!("0x{:02x}", self.flags));
-        set_field(fields, "ip.frag_offset", (self.offset * 8).to_string());
+        set_field(fields, "ip.frag_offset", self.offset.to_string());
         set_field(fields, "ip.ttl", self.ttl.to_string());
         set_field(
             fields,
