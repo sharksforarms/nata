@@ -45,10 +45,10 @@ pub(super) fn decode_frame(
         DataLink::LINUX_SLL2 => parser.parse::<LinuxSll2>(data),
         DataLink::NULL | DataLink::LOOP => parser.parse::<Loopback>(data),
         DataLink::ETHERNET => parser.parse::<Ether>(data),
-        DataLink::IPV4 => parser.parse::<Ipv4>(data),
+        DataLink::IPV4 => parser.parse_complete::<Ipv4>(data, true),
         DataLink::IPV6 => parser.parse::<Ipv6>(data),
         DataLink::RAW => match data.first().map(|b| b >> 4) {
-            Some(4) => parser.parse::<Ipv4>(data),
+            Some(4) => parser.parse_complete::<Ipv4>(data, true),
             Some(6) => parser.parse::<Ipv6>(data),
             _ => parser.parse::<Raw>(data),
         },

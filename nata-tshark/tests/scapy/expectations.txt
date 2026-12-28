@@ -10,3 +10,6 @@ ipv4-middle-fragment.pcap pass
 ipv4-later-fragment.pcap pass
 ethernet-length.pcap pass
 ethernet-reserved.pcap pass
+raw-ipv4-padding.pcap pass
+sll-ipv4-padding.pcap pass
+sll2-ipv4-padding.pcap pass

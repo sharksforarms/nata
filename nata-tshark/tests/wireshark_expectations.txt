@@ -1713,7 +1713,7 @@ raknet_split.pcap.gz pass
 ranap_coverage.pcap.gz xfail:unsupported
 ranap_nesting.pcap.gz xfail:unsupported
 ranap_session.pcap xfail:mismatch
-raw_coverage.pcapng.gz xfail:parse
+raw_coverage.pcapng.gz xfail:unsupported
 rc-v3_coverage.pcap.gz pass
 rc-v3_nesting.pcapng.gz xfail:unsupported
 rdm-etc_coverage.pcap.gz pass
@@ -1949,7 +1949,7 @@ sita_epdu_pseudoheader.pcapng.gz xfail:unsupported
 skinny_coverage.pcap.gz pass
 skype_coverage.pcap.gz pass
 slimp3_coverage.pcap.gz pass
-sll_coverage.pcapng.gz xfail:parse
+sll_coverage.pcapng.gz xfail:mismatch
 slowprotocols_coverage.pcap.gz pass
 slsk_coverage.pcap.gz pass
 slsk_inflate.pcap.gz pass

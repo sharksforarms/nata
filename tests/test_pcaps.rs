@@ -277,3 +277,67 @@ fn cooked_and_loopback_frames_keep_their_headers() {
         packet.validate().unwrap();
     }
 }
+
+#[test]
+fn raw_and_cooked_ipv4_padding_stays_outside_the_datagram() {
+    use nata::{datalink::pcapfile::CapturePacket, prelude::*};
+    let parser = Parser::new();
+    let ip = (Ipv4::default() / Udp::new(5000, 5001) / Raw::new(b"hello"))
+        .finalize_into_bytes()
+        .unwrap();
+    let mut sll = vec![0; 16];
+    sll[14..].copy_from_slice(&0x0800u16.to_be_bytes());
+    let mut sll2 = vec![0; 20];
+    sll2[..2].copy_from_slice(&0x0800u16.to_be_bytes());
+    for (link_type, mut data) in [
+        (DataLink::RAW, vec![]),
+        (DataLink::IPV4, vec![]),
+        (DataLink::LINUX_SLL, sll),
+        (DataLink::LINUX_SLL2, sll2),
+    ] {
+        let start = data.len();
+        data.extend_from_slice(&ip);
+        data.extend_from_slice(&[0; 6]);
+        let mut record = CapturePacket {
+            link_type,
+            original_len: data.len() as u32,
+            data,
+        };
+        let mut packet = record.decode(&parser).unwrap();
+        assert_eq!(packet.payload(), Some(&b"hello"[..]));
+        assert_eq!(packet.get::<Padding>().unwrap().data, [0; 6]);
+        packet.validate().unwrap();
+        assert!(packet
+            .verify_checksums()
+            .unwrap()
+            .iter()
+            .all(|c| c.status == ChecksumStatus::Valid));
+        assert_eq!(packet.to_bytes().unwrap(), record.data);
+        assert!(matches!(
+            record.decode(&Parser::new().max_layers(packet.len() - 1)),
+            Err(PacketError::LayerLimit(_))
+        ));
+        assert!(matches!(
+            parser.parse::<Ipv4>(&record.data[start..]),
+            Err(PacketError::TrailingData(6))
+        ));
+        assert!(matches!(
+            record.decode(&Parser::without_bindings()),
+            Err(PacketError::TrailingData(_))
+        ));
+        packet
+            .enable_auto_fields()
+            .set_payload(b"edit")
+            .finalize()
+            .unwrap();
+        assert_eq!(packet.get::<Ipv4>().unwrap().length.get(), 32);
+        assert_eq!(packet.get::<Udp>().unwrap().length.get(), 12);
+        assert!(packet.to_bytes().unwrap().ends_with(&[0; 6]));
+        // UDP ends one byte inside the IP datagram. That byte is not padding.
+        record.data[start + 24..start + 26].copy_from_slice(&12u16.to_be_bytes());
+        assert!(matches!(
+            record.decode(&parser),
+            Err(PacketError::TrailingData(7))
+        ));
+    }
+}

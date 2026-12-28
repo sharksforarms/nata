@@ -480,7 +480,17 @@ impl Parser {
     /// if the parser stops before consuming all input. Use
     /// [`Parser::parse_partial`] when trailing bytes are expected.
     pub fn parse<T: PacketLayer + 'static>(&self, input: &[u8]) -> Result<Packet, PacketError> {
-        let (rest, packet) = self.parse_partial::<T>(input)?;
+        self.parse_complete::<T>(input, false)
+    }
+
+    // A raw capture can carry padding beyond the first header's declared
+    // payload. Standalone parsing must still report that remainder.
+    pub(crate) fn parse_complete<T: PacketLayer>(
+        &self,
+        input: &[u8],
+        allow_outer_padding: bool,
+    ) -> Result<Packet, PacketError> {
+        let (rest, packet) = self.parse_inner::<T>(input, allow_outer_padding)?;
         if rest.is_empty() {
             Ok(packet)
         } else {
@@ -492,6 +502,14 @@ impl Parser {
     pub fn parse_partial<'a, T: PacketLayer + 'static>(
         &self,
         input: &'a [u8],
+    ) -> Result<(&'a [u8], Packet), PacketError> {
+        self.parse_inner::<T>(input, false)
+    }
+
+    fn parse_inner<'a, T: PacketLayer>(
+        &self,
+        input: &'a [u8],
+        allow_outer_padding: bool,
     ) -> Result<(&'a [u8], Packet), PacketError> {
         if input.len() > self.max_bytes {
             return Err(PacketError::ByteLimit(self.max_bytes));
@@ -531,7 +549,8 @@ impl Parser {
                 // Keep short captures readable. Validation reports missing bytes.
                 end = offset + consumed + len.min(remaining.len());
                 if end < input.len()
-                    && ((layers.is_empty() && layer.allows_frame_padding())
+                    && ((layers.is_empty()
+                        && (allow_outer_padding || layer.allows_frame_padding()))
                         || (layers.len() == 1 && layers[0].accepts_padding(layer.as_ref())))
                 {
                     padding_start = Some(end);

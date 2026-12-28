@@ -1,7 +1,7 @@
 use crate::layer_fields::{set_field, set_layer_fields, JsonFields};
 use nata::{
-    datalink::pcapfile::{CapturePacket, CaptureReader},
-    layer::{raw::Raw, udp::Udp},
+    datalink::pcapfile::{CapturePacket, CaptureReader, DataLink},
+    layer::{padding::Padding, raw::Raw, udp::Udp},
     packet::{Packet, Parser},
 };
 use serde_json::Value;
@@ -112,23 +112,34 @@ fn packet_fields(
             continue;
         };
         // TShark omits udp.payload for empty datagrams.
-        if let Some((first, rest)) = raw.payload().split_first() {
-            let mut bytes = String::with_capacity(3 * raw.payload().len() - 1);
-            write!(bytes, "{first:02x}").unwrap();
-            for byte in rest {
-                write!(bytes, ":{byte:02x}").unwrap();
-            }
-            set_field(&mut fields, "udp.payload", bytes);
+        set_bytes(&mut fields, "udp.payload", raw.payload());
+    }
+    if matches!(
+        capture_packet.link_type,
+        DataLink::LINUX_SLL | DataLink::LINUX_SLL2
+    ) {
+        if let Some(padding) = packet.get::<Padding>() {
+            set_bytes(&mut fields, "sll.trailer", &padding.data);
         }
     }
-
     Ok(fields)
+}
+
+fn set_bytes(fields: &mut JsonFields, name: &str, data: &[u8]) {
+    if let Some((first, rest)) = data.split_first() {
+        let mut bytes = String::with_capacity(3 * data.len() - 1);
+        write!(bytes, "{first:02x}").unwrap();
+        for byte in rest {
+            write!(bytes, ":{byte:02x}").unwrap();
+        }
+        set_field(fields, name, bytes);
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use nata::{datalink::pcapfile::DataLink, layer::ip::Ipv4};
+    use nata::layer::ip::Ipv4;
     use serde_json::json;
 
     #[test]

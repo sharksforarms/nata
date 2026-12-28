@@ -61,8 +61,13 @@ impl Loopback {
 }
 
 macro_rules! capture_header {
-    ($header:ty, $size:expr) => {
+    ($header:ty, $size:expr $(, $padded:ty)?) => {
         impl PacketLayer for $header {
+            $(
+                fn accepts_padding(&self, inner: &dyn PacketLayer) -> bool {
+                    inner.as_any().is::<$padded>()
+                }
+            )?
             fn parse(input: &[u8]) -> Result<(&[u8], Self), LayerError> {
                 let ((rest, _), header) = Self::from_bytes((input, 0))?;
                 Ok((rest, header))
@@ -77,6 +82,6 @@ macro_rules! capture_header {
     };
 }
 
-capture_header!(LinuxSll, 16);
-capture_header!(LinuxSll2, 20);
+capture_header!(LinuxSll, 16, super::ip::Ipv4);
+capture_header!(LinuxSll2, 20, super::ip::Ipv4);
 capture_header!(Loopback, 4);

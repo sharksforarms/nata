@@ -5,7 +5,7 @@ from pathlib import Path
 
 from scapy.layers.inet import ICMP, IP, TCP, UDP
 from scapy.layers.inet6 import IPv6
-from scapy.layers.l2 import Dot3, Ether
+from scapy.layers.l2 import CookedLinux, CookedLinuxV2, Dot3, Ether
 from scapy.utils import wrpcap
 
 
@@ -28,6 +28,10 @@ def cases():
 
     # Freeze IP and UDP lengths/checksums before appending Ethernet padding.
     frame = bytes(eth / ip / udp / b"hi")
+    padded = IP(bytes(ip / udp / b"hello") + bytes(6))
+    yield "raw-ipv4-padding", padded
+    yield "sll-ipv4-padding", CookedLinux(proto=0x0800) / padded
+    yield "sll2-ipv4-padding", CookedLinuxV2(proto=0x0800) / padded
     yield "ethernet-padding", Ether(frame.ljust(60, b"\x00"))
     dot3 = Dot3(src=eth.src, dst=eth.dst) / b"\xfe\xfe\x03abc"
     yield "ethernet-length", Dot3(bytes(dot3).ljust(60, b"\x00"))
