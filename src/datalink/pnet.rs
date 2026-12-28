@@ -7,15 +7,17 @@ use pnet::datalink::DataLinkReceiver;
 #[cfg(not(feature = "libpcap"))]
 use pnet::datalink::{Channel, DataLinkSender};
 
+use super::pcapfile::{decode_frame, DataLink};
 use super::{DataLinkError, FrameFilter, Interface, InterfaceBuilder, PacketRead, PacketWrite};
 use crate::{
-    layer::ether::{Ether, MacAddress},
+    layer::ether::MacAddress,
     packet::{Packet, Parser},
 };
 use alloc::boxed::Box;
 
 /// Pnet reader
 pub struct PnetReader {
+    link_type: DataLink,
     packet_parser: Parser,
     filter: Option<FrameFilter>,
     snaplen: usize,
@@ -51,7 +53,7 @@ pub(super) fn open(options: InterfaceBuilder) -> Result<Interface, DataLinkError
         return Err(DataLinkError::UnsupportedSetting("read timeout"));
     }
     #[cfg(not(feature = "libpcap"))]
-    let (tx, rx, mac) = {
+    let (tx, rx, mac, link_type) = {
         let config = backend::Config {
             promiscuous,
             read_timeout: timeout,
@@ -63,13 +65,13 @@ pub(super) fn open(options: InterfaceBuilder) -> Result<Interface, DataLinkError
             .find(|iface| iface.name == name)
             .ok_or(DataLinkError::InterfaceNotFound)?;
         match backend::channel(&interface, config)? {
-            Channel::Ethernet(tx, rx) => (tx, rx, interface.mac),
+            Channel::Ethernet(tx, rx) => (tx, rx, interface.mac, DataLink::ETHERNET),
             _ => return Err(DataLinkError::UnhandledInterfaceType),
         }
     };
 
     #[cfg(feature = "libpcap")]
-    let (tx, rx, mac) = {
+    let (tx, rx, mac, link_type) = {
         let device = pcap::Device::list()
             .map_err(std::io::Error::other)?
             .into_iter()
@@ -85,6 +87,7 @@ pub(super) fn open(options: InterfaceBuilder) -> Result<Interface, DataLinkError
             capture = capture.buffer_size(buffer as i32);
         }
         let rx = capture.open().map_err(std::io::Error::other)?;
+        let link_type = capture_link_type(rx.get_datalink())?;
         // A blocking next_packet must never hold a lock needed by sendpacket.
         let tx = pcap::Capture::from_device(name.as_str())
             .map_err(std::io::Error::other)?
@@ -94,11 +97,12 @@ pub(super) fn open(options: InterfaceBuilder) -> Result<Interface, DataLinkError
             .into_iter()
             .find(|iface| iface.name == name)
             .and_then(|iface| iface.mac);
-        (tx, Box::new(PcapReceiver(rx)), mac)
+        (tx, Box::new(PcapReceiver(rx)), mac, link_type)
     };
 
     Ok(Interface::from_parts(
         PnetReader {
+            link_type,
             packet_parser: parser,
             reader: rx,
             filter,
@@ -122,6 +126,22 @@ impl DataLinkReceiver for PcapReceiver {
     }
 }
 
+#[cfg(feature = "libpcap")]
+fn capture_link_type(link: pcap::Linktype) -> Result<DataLink, DataLinkError> {
+    // Live DLT numbers (especially RAW and LOOP) vary by platform.
+    match link.get_name().as_deref() {
+        Ok("EN10MB") => Ok(DataLink::ETHERNET),
+        Ok("RAW") => Ok(DataLink::RAW),
+        Ok("IPV4") => Ok(DataLink::IPV4),
+        Ok("IPV6") => Ok(DataLink::IPV6),
+        Ok("NULL") => Ok(DataLink::NULL),
+        Ok("LOOP") => Ok(DataLink::LOOP),
+        Ok("LINUX_SLL") => Ok(DataLink::LINUX_SLL),
+        Ok("LINUX_SLL2") => Ok(DataLink::LINUX_SLL2),
+        _ => Err(DataLinkError::UnhandledInterfaceType),
+    }
+}
+
 impl PacketRead for PnetReader {
     fn read(&mut self) -> Result<Packet, DataLinkError> {
         loop {
@@ -129,9 +149,11 @@ impl PacketRead for PnetReader {
             if self.filter.as_ref().is_some_and(|accept| !accept(frame)) {
                 continue;
             }
-            return Ok(self
-                .packet_parser
-                .parse::<Ether>(&frame[..self.snaplen.min(frame.len())])?);
+            return Ok(decode_frame(
+                &self.packet_parser,
+                self.link_type,
+                &frame[..self.snaplen.min(frame.len())],
+            )?);
         }
     }
 }
@@ -167,6 +189,17 @@ mod tests {
         same_function(backend::channel, datalink::channel);
     }
 
+    #[cfg(feature = "libpcap")]
+    #[test]
+    fn native_link_types() {
+        let raw = pcap::Linktype::from_name("RAW").unwrap();
+        assert_eq!(capture_link_type(raw).unwrap(), DataLink::RAW);
+        assert!(matches!(
+            capture_link_type(pcap::Linktype::PPP),
+            Err(DataLinkError::UnhandledInterfaceType)
+        ));
+    }
+
     #[test]
     fn filters_before_limiting_decode_length() {
         struct Frames(u8);
@@ -181,6 +214,7 @@ mod tests {
             }
         }
         let mut reader = PnetReader {
+            link_type: DataLink::ETHERNET,
             packet_parser: Parser::without_bindings(),
             filter: Some(Box::new(|data| data.len() == 17 && data[0] == 2)),
             snaplen: 14,
@@ -202,6 +236,7 @@ mod tests {
             }
         }
         let mut reader = PnetReader {
+            link_type: DataLink::ETHERNET,
             packet_parser: Parser::without_bindings(),
             reader: Box::new(Frame),
             filter: None,

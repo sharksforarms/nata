@@ -264,7 +264,8 @@ fn capture() -> Result<(), nata::DataLinkError> {
 ```
 
 `Interface::open(name)` uses defaults. The filter sees backend-delivered
-bytes before the user-space snap length limit and Ethernet decoding. The
+bytes before the user-space snap length limit and decoding. Libpcap uses the
+device link type and rejects unsupported types at open. The
 timeout applies to individual backend reads. It does not bound a sequence
 of filtered frames. Check backend behavior on your platform.
 
