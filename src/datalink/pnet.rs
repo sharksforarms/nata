@@ -3,9 +3,9 @@ Packet interface implementation using `libpnet`
 */
 #[cfg(not(feature = "libpcap"))]
 use pnet::datalink as backend;
-#[cfg(feature = "libpcap")]
-use pnet::datalink::pcap as backend;
-use pnet::datalink::{Channel, DataLinkReceiver, DataLinkSender};
+use pnet::datalink::DataLinkReceiver;
+#[cfg(not(feature = "libpcap"))]
+use pnet::datalink::{Channel, DataLinkSender};
 
 use super::{DataLinkError, FrameFilter, Interface, InterfaceBuilder, PacketRead, PacketWrite};
 use crate::{
@@ -24,6 +24,9 @@ pub struct PnetReader {
 
 /// Pnet writer
 pub struct PnetWriter {
+    #[cfg(feature = "libpcap")]
+    writer: pcap::Capture<pcap::Active>,
+    #[cfg(not(feature = "libpcap"))]
     writer: Box<dyn DataLinkSender + 'static>,
 }
 
@@ -47,34 +50,52 @@ pub(super) fn open(options: InterfaceBuilder) -> Result<Interface, DataLinkError
     if timeout.is_some() {
         return Err(DataLinkError::UnsupportedSetting("read timeout"));
     }
-    #[cfg_attr(feature = "libpcap", allow(clippy::needless_update))]
-    let config = backend::Config {
-        promiscuous,
-        read_timeout: timeout,
-        read_buffer_size: buffer.unwrap_or_else(|| backend::Config::default().read_buffer_size),
-        ..Default::default()
-    };
-    let interface = backend::interfaces()
-        .into_iter()
-        .find(|iface| iface.name == name)
-        .ok_or(DataLinkError::InterfaceNotFound)?;
-
-    // libpcap lists capture devices without MAC addresses.
     #[cfg(not(feature = "libpcap"))]
-    let mac = interface.mac;
-    #[cfg(feature = "libpcap")]
-    let mac = interface.mac.or_else(|| {
-        pnet::datalink::interfaces()
+    let (tx, rx, mac) = {
+        let config = backend::Config {
+            promiscuous,
+            read_timeout: timeout,
+            read_buffer_size: buffer.unwrap_or_else(|| backend::Config::default().read_buffer_size),
+            ..Default::default()
+        };
+        let interface = backend::interfaces()
             .into_iter()
             .find(|iface| iface.name == name)
-            .and_then(|iface| iface.mac)
-    });
+            .ok_or(DataLinkError::InterfaceNotFound)?;
+        match backend::channel(&interface, config)? {
+            Channel::Ethernet(tx, rx) => (tx, rx, interface.mac),
+            _ => return Err(DataLinkError::UnhandledInterfaceType),
+        }
+    };
 
-    let (tx, rx) = match backend::channel(&interface, config) {
-        Ok(Channel::Ethernet(tx, rx)) => Ok((tx, rx)),
-        Ok(_) => Err(DataLinkError::UnhandledInterfaceType),
-        Err(e) => Err(DataLinkError::IoError(e)),
-    }?;
+    #[cfg(feature = "libpcap")]
+    let (tx, rx, mac) = {
+        let device = pcap::Device::list()
+            .map_err(std::io::Error::other)?
+            .into_iter()
+            .find(|iface| iface.name == name)
+            .ok_or(DataLinkError::InterfaceNotFound)?;
+        let mut capture = pcap::Capture::from_device(device)
+            .map_err(std::io::Error::other)?
+            .promisc(promiscuous);
+        if let Some(timeout) = timeout {
+            capture = capture.timeout(timeout.as_millis() as i32);
+        }
+        if let Some(buffer) = buffer {
+            capture = capture.buffer_size(buffer as i32);
+        }
+        let rx = capture.open().map_err(std::io::Error::other)?;
+        // A blocking next_packet must never hold a lock needed by sendpacket.
+        let tx = pcap::Capture::from_device(name.as_str())
+            .map_err(std::io::Error::other)?
+            .open()
+            .map_err(std::io::Error::other)?;
+        let mac = pnet::datalink::interfaces()
+            .into_iter()
+            .find(|iface| iface.name == name)
+            .and_then(|iface| iface.mac);
+        (tx, Box::new(PcapReceiver(rx)), mac)
+    };
 
     Ok(Interface::from_parts(
         PnetReader {
@@ -86,6 +107,19 @@ pub(super) fn open(options: InterfaceBuilder) -> Result<Interface, DataLinkError
         PnetWriter { writer: tx },
         mac.map(|v| MacAddress(v.octets())),
     ))
+}
+
+#[cfg(feature = "libpcap")]
+struct PcapReceiver(pcap::Capture<pcap::Active>);
+
+#[cfg(feature = "libpcap")]
+impl DataLinkReceiver for PcapReceiver {
+    fn next(&mut self) -> std::io::Result<&[u8]> {
+        self.0
+            .next_packet()
+            .map(|packet| packet.data)
+            .map_err(std::io::Error::other)
+    }
 }
 
 impl PacketRead for PnetReader {
@@ -104,6 +138,12 @@ impl PacketRead for PnetReader {
 
 impl PacketWrite for PnetWriter {
     fn send_bytes(&mut self, data: &[u8]) -> Result<(), DataLinkError> {
+        #[cfg(feature = "libpcap")]
+        return Ok(self
+            .writer
+            .sendpacket(data)
+            .map_err(std::io::Error::other)?);
+        #[cfg(not(feature = "libpcap"))]
         if let Some(res) = self.writer.send_to(data, None) {
             Ok(res?)
         } else {
@@ -116,15 +156,14 @@ impl PacketWrite for PnetWriter {
 mod tests {
     use super::*;
     use crate::packet::PacketError;
+    #[cfg(not(feature = "libpcap"))]
     use pnet::datalink;
 
+    #[cfg(not(feature = "libpcap"))]
     #[test]
     fn selected_channel_matches_feature() {
         // Function items have distinct types even when signatures match.
         fn same_function<T>(_: T, _: T) {}
-        #[cfg(feature = "libpcap")]
-        same_function(backend::channel, datalink::pcap::channel);
-        #[cfg(not(feature = "libpcap"))]
         same_function(backend::channel, datalink::channel);
     }
 
