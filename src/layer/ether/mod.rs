@@ -1,9 +1,4 @@
-/*! Ethernet
-*/
-
-/*!
-Ethernet layer
-*/
+//! Ethernet layer
 
 use crate::layer::Field;
 use crate::layer::PacketLayer;
