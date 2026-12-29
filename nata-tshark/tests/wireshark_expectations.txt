@@ -2304,6 +2304,9 @@ uci_coverage.pcapng.gz xfail:unsupported
 ucp_coverage.pcap.gz pass
 ucp_irastring.pcap.gz pass
 udld_coverage.pcap.gz pass
+# In frame 5, Nata rejects 12 surplus bytes as TrailingData(12).
+# Wireshark includes them in udp.payload (24 bytes instead of 12).
+# https://gitlab.com/wireshark/wireshark/-/merge_requests/29109
 udp_coverage.pcapng.gz xfail:parse
 udp_depth_leak.pcap.gz pass
 udpcp_coverage.pcap.gz xfail:unsupported
