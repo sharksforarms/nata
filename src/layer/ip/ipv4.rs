@@ -59,7 +59,8 @@ pub enum Ipv4OptionType {
         length: u8,
         /// option value
         #[deku(
-            count = "length.checked_sub(2).ok_or_else(|| DekuError::Parse(\"overflow when parsing ipv4 option\".into()))?"
+            count = "length.checked_sub(2).ok_or_else(|| DekuError::Parse(\"overflow when parsing ipv4 option\".into()))?",
+            assert = "*length >= 2 && value.len().checked_add(2) == Some(usize::from(*length))"
         )]
         value: Vec<u8>,
     },
@@ -276,9 +277,15 @@ impl PacketLayer for Ipv4 {
     where
         Self: Sized,
     {
-        let ((rest, bit_offset), ipv4) = Ipv4::from_bytes((input, 0))?;
-        debug_assert_eq!(0, bit_offset);
-        Ok((rest, ipv4))
+        let ihl = input.first().ok_or(LayerError::Incomplete(1))? & 0x0f;
+        if ihl < 5 {
+            return Err(LayerError::InvalidLength);
+        }
+        let header_len = usize::from(ihl) * 4;
+        let (header, payload) = input
+            .split_at_checked(header_len)
+            .ok_or_else(|| LayerError::Incomplete(header_len - input.len()))?;
+        Ok((payload, Ipv4::try_from(header)?))
     }
 
     fn to_bytes(&self) -> Result<Vec<u8>, LayerError> {

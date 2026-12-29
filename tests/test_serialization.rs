@@ -132,6 +132,46 @@ fn ipv4_options_are_padded_before_computing_lengths() {
 }
 
 #[test]
+fn ipv4_unknown_option_length_matches_its_value_and_stays_within_ihl() {
+    use nata::layer::ip::ipv4::{Ipv4Option, Ipv4OptionClass, Ipv4OptionType};
+
+    let unknown = |length, value| Ipv4Option {
+        copied: 0,
+        class: Ipv4OptionClass::Control,
+        option: Ipv4OptionType::Unknown {
+            type_: 6,
+            length,
+            value,
+        },
+    };
+
+    let mut valid_ip = Ipv4::default();
+    valid_ip.options.push(unknown(4, vec![0xaa, 0xbb]));
+    let mut valid = Ether::default() / valid_ip / Udp::default();
+    let bytes = stable_bytes(&mut valid);
+    assert_eq!(parse(&bytes).unwrap().to_bytes().unwrap(), bytes);
+
+    for (length, value) in [(0, vec![]), (1, vec![]), (6, vec![0, 0])] {
+        let mut ip = Ipv4::default();
+        ip.options.push(unknown(length, value));
+        let mut packet = Ether::default() / ip / Udp::default();
+        assert!(packet.finalize().is_err());
+        assert!(packet.to_bytes().is_err());
+    }
+
+    let mut malformed = (Ether::default() / Ipv4::default() / Udp::default())
+        .finalize_into_bytes()
+        .unwrap();
+    // IHL declares a four-byte option area. Its option claims six bytes,
+    // which must not make the IPv4 decoder consume bytes from UDP.
+    malformed[14] = 0x46;
+    malformed[34..38].copy_from_slice(&[0x86, 6, 0, 0]);
+    let ip_header_error = Ipv4::parse(&malformed[14..38]).unwrap_err();
+    assert_eq!(Ipv4::parse(&malformed[14..]), Err(ip_header_error));
+    assert!(parse(&malformed).is_err());
+}
+
+#[test]
 fn sack_length_must_match_the_encoded_blocks() {
     use nata::layer::tcp::SAckData;
     let blocks = vec![SAckData { begin: 1, end: 2 }, SAckData { begin: 3, end: 4 }];
