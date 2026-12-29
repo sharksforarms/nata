@@ -124,8 +124,7 @@ TCP Header
 +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
 ```
 */
-#[derive(Debug, PartialEq, Clone, DekuRead, DekuWrite)]
-#[deku(endian = "big")]
+#[derive(Debug, PartialEq, Clone)]
 #[allow(missing_docs)]
 pub struct Tcp {
     pub sport: u16,
@@ -133,16 +132,30 @@ pub struct Tcp {
     pub seq: u32,
     pub ack: u32,
     /// size of tcp header in 32-bit words
-    #[deku(bits = "4")]
     pub offset: Field<u8>,
     pub flags: TcpFlags,
     pub window: u16,
     pub checksum: Field<u16>,
     pub urgptr: u16,
-    #[deku(
-        bytes_read = "offset.get().checked_sub(5).and_then(|value| value.checked_mul(4)).ok_or_else(|| DekuError::Parse(\"error: invalid tcp offset\".into()))?"
-    )]
     pub options: Vec<TcpOption>,
+    /// Opaque option bytes beginning with the captured EOL marker.
+    /// These bytes are preserved after editable options during encoding.
+    pub option_padding: Vec<u8>,
+}
+
+#[derive(Debug, PartialEq, Clone, DekuRead, DekuWrite)]
+#[deku(endian = "big")]
+struct TcpHeader {
+    sport: u16,
+    dport: u16,
+    seq: u32,
+    ack: u32,
+    #[deku(bits = "4")]
+    offset: Field<u8>,
+    flags: TcpFlags,
+    window: u16,
+    checksum: Field<u16>,
+    urgptr: u16,
 }
 
 impl Default for Tcp {
@@ -158,11 +171,42 @@ impl Default for Tcp {
             checksum: Field::auto(0),
             urgptr: 0,
             options: Vec::new(),
+            option_padding: Vec::new(),
         }
     }
 }
 
 impl Tcp {
+    fn fixed_header(&self) -> TcpHeader {
+        TcpHeader {
+            sport: self.sport,
+            dport: self.dport,
+            seq: self.seq,
+            ack: self.ack,
+            offset: self.offset,
+            flags: self.flags.clone(),
+            window: self.window,
+            checksum: self.checksum,
+            urgptr: self.urgptr,
+        }
+    }
+
+    fn from_header(header: TcpHeader) -> Self {
+        Self {
+            sport: header.sport,
+            dport: header.dport,
+            seq: header.seq,
+            ack: header.ack,
+            offset: header.offset,
+            flags: header.flags,
+            window: header.window,
+            checksum: header.checksum,
+            urgptr: header.urgptr,
+            options: Vec::new(),
+            option_padding: Vec::new(),
+        }
+    }
+
     /// Override the checksum field, including with zero.
     pub fn checksum(mut self, value: u16) -> Self {
         self.checksum.set(value);
@@ -271,6 +315,14 @@ impl Ipv4PseudoHeader {
 impl PacketLayer for Tcp {
     automatic_fields!(offset, checksum);
     fn finalize(&mut self, prev: Layers<'_>, next: Layers<'_>) -> Result<(), LayerError> {
+        // Captured zero bytes after EOL are alignment padding. Let automatic
+        // offset calculation regenerate up to three of them after edits.
+        if self.offset.is_auto()
+            && self.option_padding.len() <= 3
+            && self.option_padding.iter().all(|byte| *byte == 0)
+        {
+            self.option_padding.clear();
+        }
         let tcp_header = {
             let data = PacketLayer::to_bytes(self)?; // TODO: We could verify options length instead
 
@@ -281,11 +333,6 @@ impl PacketLayer for Tcp {
                     "TCP header exceeds 60 bytes".to_string(),
                 ));
             }
-            let pad_amt = 4 * words - data.len();
-            for _ in 0..pad_amt {
-                self.options.push(TcpOption::EOL);
-            }
-
             self.offset.resolve(words as u8);
             let mut data = PacketLayer::to_bytes(self)?;
 
@@ -363,11 +410,75 @@ impl PacketLayer for Tcp {
         let (header, payload) = input
             .split_at_checked(header_len)
             .ok_or_else(|| LayerError::Incomplete(header_len - input.len()))?;
-        Ok((payload, Tcp::try_from(header)?))
+        let fixed_bytes = header
+            .get(..20)
+            .ok_or_else(|| LayerError::Incomplete(20 - header.len()))?;
+        let ((_, bit_offset), fixed) = TcpHeader::from_bytes((fixed_bytes, 0))?;
+        debug_assert_eq!(bit_offset, 0);
+        let mut tcp = Tcp::from_header(fixed);
+        let mut option_bytes = &header[20..];
+        while !option_bytes.is_empty() {
+            let ((remaining, bit_offset), option) = TcpOption::from_bytes((option_bytes, 0))?;
+            debug_assert_eq!(bit_offset, 0);
+            if matches!(option, TcpOption::EOL) {
+                tcp.option_padding = option_bytes.to_vec();
+                break;
+            }
+            if remaining.len() >= option_bytes.len() {
+                return Err(LayerError::Parse(
+                    "TCP option parser made no progress".into(),
+                ));
+            }
+            tcp.options.push(option);
+            option_bytes = remaining;
+        }
+        Ok((payload, tcp))
     }
 
     fn to_bytes(&self) -> Result<Vec<u8>, LayerError> {
-        Ok(DekuContainerWrite::to_bytes(self)?)
+        if self
+            .options
+            .iter()
+            .position(|option| matches!(option, TcpOption::EOL))
+            .is_some_and(|index| index + 1 != self.options.len())
+        {
+            return Err(LayerError::Finalize(
+                "TCP options cannot follow an end-of-list option".to_string(),
+            ));
+        }
+        if !self.option_padding.is_empty() && self.option_padding[0] != 0 {
+            return Err(LayerError::Finalize(
+                "TCP option padding must begin with an end-of-list option".to_string(),
+            ));
+        }
+        let mut bytes = DekuContainerWrite::to_bytes(&self.fixed_header())?;
+        for option in &self.options {
+            bytes.extend(DekuContainerWrite::to_bytes(option)?);
+        }
+        bytes.extend_from_slice(&self.option_padding);
+        let option_len = bytes.len() - 20;
+        let alignment = (4 - option_len % 4) % 4;
+        bytes.resize(bytes.len() + alignment, 0);
+        if bytes.len() > 60 {
+            return Err(LayerError::Finalize(
+                "TCP header exceeds 60 bytes".to_string(),
+            ));
+        }
+        Ok(bytes)
+    }
+}
+
+impl TryFrom<&[u8]> for Tcp {
+    type Error = LayerError;
+
+    fn try_from(input: &[u8]) -> Result<Self, Self::Error> {
+        let (remaining, tcp) = Tcp::parse(input)?;
+        if !remaining.is_empty() {
+            return Err(LayerError::Parse(
+                "trailing bytes after TCP header".to_string(),
+            ));
+        }
+        Ok(tcp)
     }
 }
 
@@ -433,6 +544,7 @@ mod tests {
                 checksum: Field::captured(0xa958),
                 urgptr: 0,
                 options: Vec::new(),
+                option_padding: Vec::new(),
             },
         ),
         case(
@@ -462,14 +574,16 @@ mod tests {
                         value: vec![SAckData { begin: 3839279344, end: 3839282080 }]
                     },
                 ]
+                ,
+                option_padding: Vec::new(),
             },
         ),
-        #[should_panic(expected = "error: invalid tcp offset")]
+        #[should_panic(expected = "InvalidLength")]
         case(
             &hex!("0d2c005038affe14114c618c101825bca9580000"),
             Tcp::default(),
         ),
-        #[should_panic(expected = "Incomplete(NeedSize { bits: 8 })")]
+        #[should_panic(expected = "Incomplete(40)")]
         case(
             &hex!("ffffffffffffffffffffffffffffffffffffffff"),
             Tcp::default(),
@@ -494,6 +608,48 @@ mod tests {
     }
 
     #[test]
+    fn tcp_try_from_rejects_trailing_payload_bytes() {
+        let bytes = hex!("0000000000000000000000005000000000000000aabb");
+        assert!(Tcp::try_from(&bytes[..]).is_err());
+        let (remaining, _) = Tcp::parse(&bytes).unwrap();
+        assert_eq!(remaining, &hex!("aabb")[..]);
+    }
+
+    #[test]
+    fn tcp_option_padding_must_begin_with_eol() {
+        let tcp = Tcp {
+            option_padding: vec![0x02, 0x04, 0x05, 0xb4],
+            ..Tcp::default()
+        };
+        assert!(tcp.to_bytes().is_err());
+    }
+
+    #[test]
+    fn semantic_options_cannot_follow_explicit_eol() {
+        let tcp = Tcp {
+            options: vec![TcpOption::EOL, TcpOption::NOP],
+            ..Tcp::default()
+        };
+        assert!(tcp.to_bytes().is_err());
+    }
+
+    #[test]
+    fn tcp_captured_zero_padding_resizes_after_options_are_edited() {
+        let mut bytes = [0u8; 60];
+        bytes[12] = 0xf0;
+        bytes[20..59].fill(1); // 39 NOP options
+        bytes[59] = 0; // EOL
+        let mut tcp = Tcp::try_from(&bytes[..]).unwrap();
+        assert_eq!(tcp.options.len(), 39);
+        assert_eq!(tcp.option_padding, vec![0]);
+        tcp.offset.reset();
+        tcp.options.push(TcpOption::NOP);
+        tcp.finalize(Layers(&[]), Layers(&[])).unwrap();
+        assert_eq!(tcp.offset.get(), 15);
+        assert_eq!(tcp.to_bytes().unwrap().len(), 60);
+    }
+
+    #[test]
     fn test_tcp_default() {
         assert_eq!(
             Tcp {
@@ -507,6 +663,7 @@ mod tests {
                 checksum: Field::auto(0),
                 urgptr: 0,
                 options: Vec::new(),
+                option_padding: Vec::new(),
             },
             Tcp::default()
         )
@@ -545,16 +702,9 @@ mod tests {
 
         tcp.finalize(Layers(&[]), Layers(&[])).unwrap();
 
-        // Verify that it's aligned with EOL
-        assert_eq!(
-            vec![
-                TcpOption::NOP,
-                TcpOption::NOP,
-                TcpOption::EOL,
-                TcpOption::EOL
-            ],
-            tcp.options
-        );
+        // Wire padding is calculated separately and doesn't enter options.
+        assert_eq!(vec![TcpOption::NOP; 2], tcp.options);
+        assert_eq!(tcp.to_bytes().unwrap().len(), 24);
     }
 
     #[test]
@@ -606,12 +756,8 @@ mod tests {
         let expected_tcp = Tcp {
             checksum: Field::computed(0xA07A),
             offset: Field::computed(6),
-            options: vec![
-                TcpOption::NOP,
-                TcpOption::EOL,
-                TcpOption::EOL,
-                TcpOption::EOL,
-            ],
+            options: vec![TcpOption::NOP],
+            option_padding: Vec::new(),
             ..Default::default()
         };
 

@@ -54,6 +54,40 @@ fn tcp_padding_is_included_in_length_offset_and_checksum() {
 }
 
 #[test]
+fn tcp_options_added_after_parse_precede_captured_eol_padding() {
+    let mut packet = Ether::default() / Ipv4::default() / Tcp::default();
+    packet
+        .get_mut::<Tcp>()
+        .unwrap()
+        .options
+        .push(TcpOption::NOP);
+    let captured = stable_bytes(&mut packet);
+
+    let mut packet = parse(&captured).unwrap();
+    packet.enable_auto_fields();
+    let tcp = packet.get_mut::<Tcp>().unwrap();
+    assert_eq!(tcp.options, vec![TcpOption::NOP]);
+    tcp.options.push(TcpOption::WScale {
+        length: 3,
+        value: 7,
+    });
+
+    let bytes = stable_bytes(&mut packet);
+    let parsed = parse(&bytes).unwrap();
+    assert_eq!(
+        parsed.get::<Tcp>().unwrap().options,
+        vec![
+            TcpOption::NOP,
+            TcpOption::WScale {
+                length: 3,
+                value: 7
+            }
+        ]
+    );
+    assert!(parsed.get::<Tcp>().unwrap().option_padding.is_empty());
+}
+
+#[test]
 fn inferred_ipv6_headers_and_checksum() {
     let mut packet = Ether::default() / Ipv6::default() / Udp::new(1, 2);
     let bytes = stable_bytes(&mut packet);
