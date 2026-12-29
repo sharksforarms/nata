@@ -1,6 +1,11 @@
+use crate::layer::LayerError;
 use alloc::vec::Vec;
 use core::convert::TryFrom;
 use deku::prelude::*;
+
+fn is_unknown_kind(kind: u8) -> bool {
+    !matches!(kind, 0 | 1 | 2 | 3 | 4 | 5 | 8)
+}
 
 #[derive(Debug, PartialEq, Clone, DekuRead, DekuWrite)]
 #[deku(ctx = "endian: deku::ctx::Endian", endian = "endian")]
@@ -74,7 +79,10 @@ pub enum TcpOption {
     #[deku(id_pat = "_")]
     Unknown {
         kind: u8,
-        #[deku(assert = "*length >= 2", update = "u8::try_from(value.len() + 2)?")]
+        #[deku(
+            assert = "is_unknown_kind(*kind) && *length >= 2",
+            update = "u8::try_from(value.len() + 2)?"
+        )]
         length: u8,
         #[deku(
             count = "*length - 2",
@@ -82,6 +90,30 @@ pub enum TcpOption {
         )]
         value: Vec<u8>,
     },
+}
+
+impl TcpOption {
+    /// Build an unrecognized option with a wire length derived from its body.
+    ///
+    /// Returns an error for kinds assigned to the typed variants or bodies
+    /// whose encoded length cannot fit in the TCP option length byte.
+    pub fn unknown(kind: u8, value: Vec<u8>) -> Result<Self, LayerError> {
+        if !is_unknown_kind(kind) {
+            return Err(LayerError::Finalize(
+                "TCP option kind is already represented by a typed variant".into(),
+            ));
+        }
+        let length = value
+            .len()
+            .checked_add(2)
+            .and_then(|length| u8::try_from(length).ok())
+            .ok_or_else(|| LayerError::Finalize("TCP option body is too long".into()))?;
+        Ok(Self::Unknown {
+            kind,
+            length,
+            value,
+        })
+    }
 }
 
 #[cfg(test)]
@@ -100,6 +132,29 @@ mod tests {
         for bytes in [&hex!("2200")[..], &hex!("2201"), &hex!("2204aa")] {
             assert!(TcpOption::from_bytes((bytes, 0)).is_err());
         }
+    }
+
+    #[test]
+    fn unrecognized_option_kinds_cannot_alias_typed_options() {
+        for kind in [6, 30, 34, 253, 254, 255] {
+            let option = TcpOption::unknown(kind, Vec::new()).unwrap();
+            assert_eq!(option.to_bytes().unwrap(), [kind, 2]);
+            let wire = [kind, 2];
+            let (rest, parsed) = TcpOption::from_bytes((&wire, 0)).unwrap();
+            assert_eq!(rest, (&[][..], 0));
+            assert_eq!(parsed, option);
+        }
+
+        for kind in [0, 1, 2, 3, 4, 5, 8] {
+            assert!(TcpOption::unknown(kind, Vec::new()).is_err());
+            let direct = TcpOption::Unknown {
+                kind,
+                length: 2,
+                value: Vec::new(),
+            };
+            assert!(direct.to_bytes().is_err());
+        }
+        assert!(TcpOption::unknown(6, vec![0; 254]).is_err());
     }
 
     #[test]
