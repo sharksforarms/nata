@@ -11,7 +11,14 @@ use crate::{
 };
 use flate2::read::MultiGzDecoder;
 use pcap_file::pcap::{PcapError, PcapPacket, PcapReader, PcapWriter};
-use pcap_file::pcapng::{Block, PcapNgReader};
+use pcap_file::pcapng::{
+    blocks::{
+        enhanced_packet::EnhancedPacketOption,
+        interface_description::{InterfaceDescriptionBlock, InterfaceDescriptionOption},
+        packet::PacketOption,
+    },
+    Block, PcapNgReader,
+};
 pub use pcap_file::{
     pcap::{PcapHeader, PcapTsResolution as TsResolution},
     DataLink,
@@ -34,6 +41,8 @@ pub struct CaptureRecord<'a> {
     pub original_len: u32,
     /// Link type declared by the input file.
     pub link_type: DataLink,
+    /// Declared frame check sequence length in bytes, when available.
+    pub fcs_len: Option<u8>,
     /// Exact captured bytes, independent of decoding.
     pub data: Cow<'a, [u8]>,
 }
@@ -59,17 +68,50 @@ pub(super) fn decode_frame(
     }
 }
 
+fn decode_captured_frame(
+    parser: &Parser,
+    link: DataLink,
+    original_len: u32,
+    fcs_len: Option<u8>,
+    data: &[u8],
+) -> Result<Packet, PacketError> {
+    if link == DataLink::ETHERNET && fcs_len == Some(4) {
+        let Some(frame_len) = original_len.checked_sub(4) else {
+            return Err(PacketError::Incomplete(4 - original_len as usize));
+        };
+        // A truncated capture may have captured none or only part of the FCS.
+        if let Ok(frame_len) = usize::try_from(frame_len) {
+            if data.len() > frame_len && data.len() - frame_len <= 4 {
+                return parser.parse_ethernet_with_fcs(data, data.len() - frame_len);
+            }
+        }
+    }
+    decode_frame(parser, link, data)
+}
+
 impl CapturePacket {
     /// Decode with the capture link type, preserving unsupported frames as raw bytes.
     pub fn decode(&self, parser: &Parser) -> Result<Packet, PacketError> {
-        decode_frame(parser, self.link_type, &self.data)
+        decode_captured_frame(
+            parser,
+            self.link_type,
+            self.original_len,
+            self.fcs_len,
+            &self.data,
+        )
     }
 }
 
 impl CaptureRecord<'_> {
     /// Decode with the capture link type, preserving unsupported frames as raw bytes.
     pub fn decode(&self, parser: &Parser) -> Result<Packet, PacketError> {
-        decode_frame(parser, self.link_type, &self.data)
+        decode_captured_frame(
+            parser,
+            self.link_type,
+            self.original_len,
+            self.fcs_len,
+            &self.data,
+        )
     }
 
     /// Retain a record after advancing the reader.
@@ -78,6 +120,7 @@ impl CaptureRecord<'_> {
             timestamp: self.timestamp,
             original_len: self.original_len,
             link_type: self.link_type,
+            fcs_len: self.fcs_len,
             data: Cow::Owned(self.data.into_owned()),
         }
     }
@@ -95,6 +138,7 @@ pub struct PcapFileReader<R: Read = File> {
 /// Streaming PCAP writer.
 pub struct PcapFileWriter<W: Write = File> {
     link_type: DataLink,
+    fcs_len: Option<u8>,
     writer: PcapWriter<W>,
 }
 
@@ -152,12 +196,24 @@ fn read_record<R: Read>(
     let Some(record) = reader.next_packet().transpose().map_err(PcapError::from)? else {
         return Ok(None);
     };
+    let (link_type, fcs_len) = pcap_link_info(header.datalink);
     Ok(Some(CaptureRecord {
         timestamp: record.timestamp(),
         original_len: record.orig_len(),
-        link_type: header.datalink,
+        link_type,
+        fcs_len,
         data: record.into_data(),
     }))
+}
+
+fn pcap_link_info(datalink: DataLink) -> (DataLink, Option<u8>) {
+    let word = u32::from(datalink);
+    // The P bit marks the high nibble as a count of 16-bit FCS words.
+    if word & 0x0400_0000 != 0 && word & 0x0bff_0000 == 0 {
+        (DataLink::from(word & 0xffff), Some((word >> 28) as u8 * 2))
+    } else {
+        (datalink, None)
+    }
 }
 
 impl<R: Read + Send> PacketRead for PcapFileReader<R> {
@@ -170,8 +226,10 @@ impl<R: Read + Send> PacketRead for PcapFileReader<R> {
 impl<W: Write> PcapFileWriter<W> {
     /// Start a PCAP stream with the supplied global header.
     pub fn with_header(writer: W, header: PcapHeader) -> Result<Self, DataLinkError> {
+        let (link_type, fcs_len) = pcap_link_info(header.datalink);
         Ok(Self {
-            link_type: header.datalink,
+            link_type,
+            fcs_len,
             writer: PcapWriter::with_header(writer, header).map_err(PcapError::from)?,
         })
     }
@@ -180,6 +238,11 @@ impl<W: Write> PcapFileWriter<W> {
         if record.link_type != self.link_type {
             return Err(DataLinkError::InvalidRecord(
                 "capture link type mismatch".into(),
+            ));
+        }
+        if record.fcs_len != self.fcs_len {
+            return Err(DataLinkError::InvalidRecord(
+                "capture FCS length mismatch".into(),
             ));
         }
         let packet = PcapPacket::new(record.timestamp, record.original_len, record.data.as_ref())
@@ -204,6 +267,7 @@ impl<W: Write + Send> PacketWrite for PcapFileWriter<W> {
             timestamp,
             original_len,
             link_type: self.link_type,
+            fcs_len: self.fcs_len,
             data: Cow::Borrowed(data),
         })
     }
@@ -214,6 +278,8 @@ impl<W: Write + Send> PacketWrite for PcapFileWriter<W> {
 pub struct CapturePacket {
     /// The link-layer type associated with the packet.
     pub link_type: DataLink,
+    /// Declared frame check sequence length in bytes, when available.
+    pub fcs_len: Option<u8>,
     /// The original packet length before capture truncation.
     pub original_len: u32,
     /// The captured packet bytes.
@@ -296,10 +362,11 @@ impl CaptureReader {
         with_next_capture_packet(
             &self.filename,
             &mut self.reader,
-            |link_type, original_len, data| {
+            |link_type, original_len, fcs_len, data| {
                 Ok(CapturePacket {
                     link_type,
                     original_len,
+                    fcs_len,
                     data: data.to_vec(),
                 })
             },
@@ -313,11 +380,18 @@ fn with_next_capture_packet<T, F>(
     mut process: F,
 ) -> Result<Option<T>, DataLinkError>
 where
-    F: FnMut(DataLink, u32, &[u8]) -> Result<T, DataLinkError>,
+    F: FnMut(DataLink, u32, Option<u8>, &[u8]) -> Result<T, DataLinkError>,
 {
     match reader {
         ReaderKind::Pcap { reader } => read_record(reader)?
-            .map(|record| process(record.link_type, record.original_len, &record.data))
+            .map(|record| {
+                process(
+                    record.link_type,
+                    record.original_len,
+                    record.fcs_len,
+                    &record.data,
+                )
+            })
             .transpose(),
         ReaderKind::PcapNg { reader } => loop {
             let (block, state) = match reader.next_block() {
@@ -328,24 +402,53 @@ where
 
             match block {
                 Block::EnhancedPacket(packet) => {
-                    let link_type = pcapng_link_type(
+                    let flags = packet.options.iter().find_map(|option| match option {
+                        EnhancedPacketOption::Flags(flags) => Some(*flags),
+                        _ => None,
+                    });
+                    let (link_type, fcs_len) = pcapng_link_info(
                         state.interfaces(),
                         packet.interface_id as usize,
+                        flags,
                         filename,
                     )?;
-                    return process(link_type, packet.original_len, packet.data.as_ref()).map(Some);
+                    return process(
+                        link_type,
+                        packet.original_len,
+                        fcs_len,
+                        packet.data.as_ref(),
+                    )
+                    .map(Some);
                 }
                 Block::Packet(packet) => {
-                    let link_type = pcapng_link_type(
+                    let flags = packet.options.iter().find_map(|option| match option {
+                        PacketOption::Flags(flags) => Some(*flags),
+                        _ => None,
+                    });
+                    let (link_type, fcs_len) = pcapng_link_info(
                         state.interfaces(),
                         packet.interface_id as usize,
+                        flags,
                         filename,
                     )?;
-                    return process(link_type, packet.original_len, packet.data.as_ref()).map(Some);
+                    return process(
+                        link_type,
+                        packet.original_len,
+                        fcs_len,
+                        packet.data.as_ref(),
+                    )
+                    .map(Some);
                 }
                 Block::SimplePacket(packet) => {
-                    let link_type = pcapng_link_type(state.interfaces(), 0, filename)?;
-                    return process(link_type, packet.original_len, packet.data.as_ref()).map(Some);
+                    let (link_type, fcs_len) =
+                        pcapng_link_info(state.interfaces(), 0, None, filename)?;
+                    return process(
+                        link_type,
+                        packet.original_len,
+                        fcs_len,
+                        packet.data.as_ref(),
+                    )
+                    .map(Some);
                 }
                 _ => {}
             }
@@ -353,31 +456,56 @@ where
     }
 }
 
-fn pcapng_link_type(
-    interfaces: &[pcap_file::pcapng::blocks::interface_description::InterfaceDescriptionBlock<
-        '_,
-    >],
+fn pcapng_link_info(
+    interfaces: &[InterfaceDescriptionBlock<'_>],
     interface_id: usize,
+    packet_flags: Option<u32>,
     filename: &str,
-) -> Result<DataLink, DataLinkError> {
-    interfaces
-        .get(interface_id)
-        .map(|interface| interface.linktype)
-        .ok_or_else(|| {
-            DataLinkError::InvalidRecord(format!(
-                "packet in {} references missing interface {}",
-                filename, interface_id
-            ))
-        })
+) -> Result<(DataLink, Option<u8>), DataLinkError> {
+    let interface = interfaces.get(interface_id).ok_or_else(|| {
+        DataLinkError::InvalidRecord(format!(
+            "packet in {} references missing interface {}",
+            filename, interface_id
+        ))
+    })?;
+    // Packet flags give the FCS length in octets and override the interface.
+    // A zero flag value leaves the interface setting in effect.
+    let fcs_len = packet_flags
+        .map(|flags| ((flags >> 5) & 0xf) as u8)
+        .filter(|&len| len != 0)
+        .or_else(|| {
+            interface.options.iter().find_map(|option| match option {
+                // Some PCAPNG writers stored the byte count here. Wireshark
+                // treats four as a four-byte FCS for Ethernet captures.
+                InterfaceDescriptionOption::IfFcsLen(4)
+                    if interface.linktype == DataLink::ETHERNET =>
+                {
+                    Some(4)
+                }
+                InterfaceDescriptionOption::IfFcsLen(bits) if bits % 8 == 0 => Some(bits / 8),
+                _ => None,
+            })
+        });
+    Ok((interface.linktype, fcs_len))
 }
 
 impl PacketRead for CaptureReader {
     fn read(&mut self) -> Result<Packet, DataLinkError> {
         let filename = self.filename.as_str();
         let packet_parser = &self.packet_parser;
-        let packet = with_next_capture_packet(filename, &mut self.reader, |link_type, _, data| {
-            Ok(decode_frame(packet_parser, link_type, data)?)
-        })?;
+        let packet = with_next_capture_packet(
+            filename,
+            &mut self.reader,
+            |link_type, original_len, fcs_len, data| {
+                Ok(decode_captured_frame(
+                    packet_parser,
+                    link_type,
+                    original_len,
+                    fcs_len,
+                    data,
+                )?)
+            },
+        )?;
         packet.ok_or(DataLinkError::Eof)
     }
 }

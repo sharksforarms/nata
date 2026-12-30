@@ -28,8 +28,8 @@ impl Packet {
     pub fn validate(&self) -> Result<(), PacketError> {
         let bounds = self.checked_bounds()?;
         let end = bounds.padding_start;
-        let total = self.encoded_len()?;
-        let mut remaining = total - Layers(&self.layers[end..]).encoded_len()?;
+        let total = self.encoded_len()? - Layers(&self.layers[bounds.frame_end..]).encoded_len()?;
+        let mut remaining = total - Layers(&self.layers[end..bounds.frame_end]).encoded_len()?;
         let surplus_len = match bounds.udp_surplus {
             Some((_, index)) => self.layers[index].encoded_len()?,
             None => 0,
@@ -90,7 +90,7 @@ impl Packet {
         Ok(())
     }
 
-    /// Verify stored checksums over the original fields. Never finalize or repair a layer.
+    /// Verify stored IP and transport checksums without finalizing or repairing the packet.
     pub fn verify_checksums(&self) -> Result<Vec<Checksum>, PacketError> {
         let bounds = self.checked_bounds()?;
         self.iter().try_for_each(Self::check_ready)?;

@@ -24,6 +24,7 @@ pub struct Packet {
 
 #[derive(Clone, Copy)]
 struct PacketBounds {
+    frame_end: usize,
     padding_start: usize,
     // UDP layer index and the end of the UDP datagram.
     udp_surplus: Option<(usize, usize)>,
@@ -104,7 +105,7 @@ impl Packet {
     }
 
     fn payload_end(&self) -> usize {
-        let start = self.padding_start();
+        let start = self.padding_start(self.frame_end());
         if start > 0 && self.layers[start - 1].as_any().is::<UdpSurplus>() {
             start - 1
         } else {
@@ -112,15 +113,45 @@ impl Packet {
         }
     }
 
-    fn padding_start(&self) -> usize {
-        self.layers
+    fn frame_end(&self) -> usize {
+        if self
+            .layers
+            .last()
+            .is_some_and(|layer| layer.as_any().is::<EthernetFcs>())
+        {
+            self.len() - 1
+        } else {
+            self.len()
+        }
+    }
+
+    fn padding_start(&self, frame_end: usize) -> usize {
+        self.layers[..frame_end]
             .iter()
             .rposition(|layer| !layer.as_any().is::<Padding>())
             .map_or(0, |index| index + 1)
     }
 
     fn checked_bounds(&self) -> Result<PacketBounds, PacketError> {
-        let end = self.padding_start();
+        let frame_end = self.frame_end();
+        if let Some(index) = self
+            .layers
+            .iter()
+            .position(|layer| layer.as_any().is::<EthernetFcs>())
+        {
+            if index != frame_end
+                || !self
+                    .layers
+                    .first()
+                    .is_some_and(|layer| layer.as_any().is::<Ether>())
+            {
+                return Err(PacketError::InvalidField {
+                    index,
+                    field: "ethernet.fcs",
+                });
+            }
+        }
+        let end = self.padding_start(frame_end);
         if let Some(index) = self.layers[..end]
             .iter()
             .position(|layer| layer.as_any().is::<Padding>())
@@ -150,6 +181,7 @@ impl Packet {
             None
         };
         Ok(PacketBounds {
+            frame_end,
             padding_start: end,
             udp_surplus,
         })
@@ -160,10 +192,10 @@ impl Packet {
         let end = bounds.padding_start;
         if index == 0
             && end > 1
-            && end < self.len()
+            && end < bounds.frame_end
             && self.layers[0].accepts_padding(self.layers[1].as_ref())
         {
-            self.len()
+            bounds.frame_end
         } else if let Some((udp, surplus)) = bounds.udp_surplus {
             if (udp..surplus).contains(&index) {
                 return surplus;
@@ -174,7 +206,7 @@ impl Packet {
         }
     }
 
-    /// Borrow the final raw payload before [UdpSurplus] and [Padding].
+    /// Borrow the final raw payload before [UdpSurplus], [Padding], and [EthernetFcs].
     pub fn payload(&self) -> Option<&[u8]> {
         self.layers[..self.payload_end()]
             .last()?
@@ -183,7 +215,7 @@ impl Packet {
             .map(Raw::payload)
     }
 
-    /// Replace or insert the raw payload before [UdpSurplus] and [Padding].
+    /// Replace or insert the raw payload before [UdpSurplus], [Padding], and [EthernetFcs].
     pub fn set_payload(&mut self, payload: impl AsRef<[u8]>) -> &mut Self {
         let end = self.payload_end();
         self.invalidate();
@@ -400,7 +432,7 @@ macro_rules! compose {
 }
 use crate::layer::{
     capture::{LinuxSll, LinuxSll2, Loopback},
-    ether::Ether,
+    ether::{Ether, EthernetFcs},
     icmp::Icmp4,
     ip::{Ipv4, Ipv6},
     tcp::Tcp,
@@ -534,6 +566,39 @@ impl Parser {
     /// [`Parser::parse_partial`] when trailing bytes are expected.
     pub fn parse<T: PacketLayer + 'static>(&self, input: &[u8]) -> Result<Packet, PacketError> {
         self.parse_complete::<T>(input, false)
+    }
+
+    /// Parse an Ethernet frame whose captured FCS size is known.
+    ///
+    /// Pass four for a complete FCS or fewer bytes for a truncated FCS.
+    /// The FCS is retained without validation.
+    pub fn parse_ethernet_with_fcs(
+        &self,
+        input: &[u8],
+        fcs_len: usize,
+    ) -> Result<Packet, PacketError> {
+        if input.len() > self.max_bytes {
+            return Err(PacketError::ByteLimit(self.max_bytes));
+        }
+        if fcs_len > 4 {
+            return Err(PacketError::InvalidField {
+                index: 0,
+                field: "ethernet.fcs",
+            });
+        }
+        let split = input
+            .len()
+            .checked_sub(fcs_len)
+            .ok_or(PacketError::Incomplete(fcs_len.saturating_sub(input.len())))?;
+        let (frame, fcs) = input.split_at(split);
+        let mut packet = self.parse::<Ether>(frame)?;
+        if !fcs.is_empty() {
+            if packet.len() >= self.max_layers {
+                return Err(PacketError::LayerLimit(self.max_layers));
+            }
+            packet.layers.push(EthernetFcs::parse(fcs)?.1.into_layer());
+        }
+        Ok(packet)
     }
 
     // A raw capture can carry padding beyond the first header's declared

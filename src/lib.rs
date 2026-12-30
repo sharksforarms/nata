@@ -21,7 +21,7 @@ If you think a protocol should be included by default in nata, consider contribu
 
 ```rust
 use nata::layer::PacketLayer;
-use nata::layer::ether::{Ether, EtherType, MacAddress};
+use nata::layer::ether::{Ether, EtherType, EthernetFcs, MacAddress};
 # use hexlit::hex;
 
 let data: &[u8] = &hex!("feff200001000000010000000800");
@@ -173,7 +173,7 @@ pub fn parse_partial(input: &[u8]) -> Result<(&[u8], packet::Packet), packet::Pa
 pub mod prelude {
     pub use crate::layer::{
         capture::{LinuxSll, LinuxSll2, Loopback},
-        ether::{Ether, EtherType, MacAddress},
+        ether::{Ether, EtherType, EthernetFcs, MacAddress},
         icmp::{Icmp4, IcmpType},
         ip::{IpProtocol, Ipv4, Ipv6},
         padding::Padding,

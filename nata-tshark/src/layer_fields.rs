@@ -1,7 +1,7 @@
 use deku::prelude::DekuContainerWrite;
 use nata::layer::{
     capture::{LinuxSll, LinuxSll2, Loopback},
-    ether::{Ether, EtherType},
+    ether::{Ether, EtherType, EthernetFcs},
     icmp::{Icmp4, IcmpType},
     ip::{Ipv4, Ipv6},
     padding::Padding,
@@ -59,6 +59,18 @@ pub(crate) fn set_layer_fields(
     }
     if let Some(layer_value) = layer.as_any().downcast_ref::<Ether>() {
         return layer_value.set_fields(fields);
+    }
+    if let Some(fcs) = layer.as_any().downcast_ref::<EthernetFcs>() {
+        if let Ok::<[u8; 4], _>(bytes) = fcs.as_bytes().try_into() {
+            set_field(
+                fields,
+                "eth.fcs",
+                format!("0x{:08x}", u32::from_be_bytes(bytes)),
+            );
+            // FCS bytes are compared independently of CRC validation.
+            set_field(fields, "eth.fcs.status", "2".into());
+        }
+        return Ok(());
     }
     if let Some(layer_value) = layer.as_any().downcast_ref::<Ipv4>() {
         return layer_value.set_fields(fields);

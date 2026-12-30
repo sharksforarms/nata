@@ -11,6 +11,7 @@ bad-icmp-checksum.pcap pass
 ipv4-udp-checksum-omitted.pcap pass
 ipv6-tcp-options.pcap pass
 ethernet-padding.pcap pass
+ethernet-declared-fcs.pcap pass
 ipv4-first-fragment.pcap pass
 ipv4-middle-fragment.pcap pass
 ipv4-later-fragment.pcap pass

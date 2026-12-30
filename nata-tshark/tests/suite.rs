@@ -58,6 +58,7 @@ fn round_trips_continue_after_a_frame_fails_to_decode() {
     for data in [&[][..], &valid] {
         writer
             .write_record(&CaptureRecord {
+                fcs_len: None,
                 timestamp: Duration::ZERO,
                 original_len: data.len() as u32,
                 link_type: header.datalink,

@@ -8,7 +8,9 @@ use deku::prelude::*;
 mod ethertype;
 mod macaddress;
 
+mod fcs;
 pub use ethertype::EtherType;
+pub use fcs::EthernetFcs;
 pub use macaddress::MacAddress;
 
 use super::{LayerError, Layers};

@@ -2,11 +2,13 @@
 
 import argparse
 from pathlib import Path
+import struct
+import zlib
 
 from scapy.layers.inet import ICMP, IP, TCP, UDP
 from scapy.layers.inet6 import IPv6
 from scapy.layers.l2 import CookedLinux, CookedLinuxV2, Dot3, Ether
-from scapy.utils import wrpcap
+from scapy.utils import RawPcapWriter, wrpcap
 
 
 def cases():
@@ -76,6 +78,15 @@ def main():
     for name, packet in cases():
         packet.time = 1700000000
         wrpcap(str(output / f"{name}.pcap"), packet, endianness="<")
+
+    # Ethernet link type, FCS-present bit, and two 16-bit words of FCS.
+    frame = bytes(dict(cases())["ethernet-padding"])
+    fcs = struct.pack("<I", zlib.crc32(frame))
+    with RawPcapWriter(
+        str(output / "ethernet-declared-fcs.pcap"), linktype=0x24000001, endianness="<"
+    ) as writer:
+        writer.write_header(None)
+        writer.write_packet(frame + fcs, sec=1700000000)
 
 
 if __name__ == "__main__":

@@ -109,6 +109,8 @@ pub(crate) fn run_tshark_json(path: &Path, verify_checksums: bool) -> Result<Val
         .arg("-n")
         .arg("-o")
         .arg("tcp.relative_sequence_numbers:FALSE")
+        .arg("-o")
+        .arg("eth.check_fcs:FALSE")
         .arg("--no-duplicate-keys")
         .arg("-r")
         .arg(path)

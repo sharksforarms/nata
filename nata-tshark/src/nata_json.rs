@@ -282,6 +282,7 @@ mod tests {
                 .finalize_into_bytes()
                 .unwrap();
             let capture = CapturePacket {
+                fcs_len: None,
                 link_type: DataLink::IPV4,
                 original_len: data.len() as u32,
                 data,

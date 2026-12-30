@@ -117,6 +117,7 @@ fn truncated_capture_retains_original_length() {
     };
     let mut writer = PcapFileWriter::with_header(Vec::new(), header).unwrap();
     let record = CaptureRecord {
+        fcs_len: None,
         timestamp: std::time::Duration::from_secs(1),
         original_len: 60,
         link_type: header.datalink,
@@ -127,6 +128,126 @@ fn truncated_capture_retains_original_length() {
     let mut reader = PcapFileReader::new(bytes.as_slice()).unwrap();
     assert_eq!(record, reader.next_record().unwrap().unwrap());
     assert!(reader.next_record().unwrap().is_none());
+}
+
+#[test]
+fn classic_pcap_declared_fcs_preserves_full_and_partial_trailers() {
+    use nata::{datalink::pcapfile::*, prelude::*};
+    let header = PcapHeader {
+        datalink: DataLink::from(0x2400_0001),
+        ..PcapHeader::default()
+    };
+    let mut frame = (Ether::default() / Ipv4::default() / Udp::new(1, 2) / Raw::new(b"data"))
+        .finalize_into_bytes()
+        .unwrap();
+    frame.resize(60, 0);
+    frame.extend_from_slice(&[1, 2, 3, 4]);
+
+    let mut writer = PcapFileWriter::with_header(Vec::new(), header).unwrap();
+    for len in [58, 62, 64] {
+        writer
+            .write_record(&CaptureRecord {
+                timestamp: std::time::Duration::ZERO,
+                original_len: 64,
+                link_type: DataLink::ETHERNET,
+                fcs_len: Some(4),
+                data: Cow::Borrowed(&frame[..len]),
+            })
+            .unwrap();
+    }
+    let bytes = writer.into_inner();
+    let mut reader = PcapFileReader::new(bytes.as_slice()).unwrap();
+    let mut copy = PcapFileWriter::with_header(Vec::new(), reader.header()).unwrap();
+    for len in [58, 62, 64] {
+        let record = reader.next_record().unwrap().unwrap().into_owned();
+        assert_eq!(record.fcs_len, Some(4));
+        assert_eq!(record.link_type, DataLink::ETHERNET);
+        let packet = record.decode(&Parser::new()).unwrap();
+        assert_eq!(packet.payload(), Some(&b"data"[..]));
+        assert_eq!(
+            packet.get::<EthernetFcs>().map(EthernetFcs::as_bytes),
+            (len > 60).then(|| &frame[60..len]),
+        );
+        assert_eq!(
+            packet.get::<Padding>().unwrap().data,
+            frame[46..len.min(60)]
+        );
+        assert_eq!(packet.to_bytes().unwrap(), frame[..len]);
+        packet.validate().unwrap();
+        copy.write_record(&record).unwrap();
+    }
+    assert_eq!(copy.into_inner(), bytes);
+}
+
+#[test]
+fn pcapng_ethernet_fcs_uses_interface_and_packet_metadata() {
+    use nata::{datalink::pcapfile::*, prelude::*};
+    use pcap_file::pcapng::blocks::{
+        enhanced_packet::EnhancedPacketOption, interface_description::InterfaceDescriptionOption,
+        packet::PacketOption,
+    };
+
+    let frame = (Ether::default()
+        / Ipv4::default()
+        / Udp::new(1, 2)
+        / Raw::new(b"data")
+        / EthernetFcs::new([1, 2, 3, 4]))
+    .finalize_into_bytes()
+    .unwrap();
+    let mut writer = PcapNgWriter::new(Vec::new()).unwrap();
+    for bits in [0, 32, 4] {
+        let mut interface = InterfaceDescriptionBlock::new(DataLink::ETHERNET, 65_535);
+        interface
+            .options
+            .push(InterfaceDescriptionOption::IfFcsLen(bits));
+        writer.write_pcapng_block(interface).unwrap();
+    }
+    let data = Cow::Borrowed(frame.as_slice());
+    writer
+        .write_pcapng_block(EnhancedPacketBlock {
+            interface_id: 0,
+            timestamp: std::time::Duration::ZERO,
+            original_len: frame.len() as u32,
+            data: data.clone(),
+            options: vec![EnhancedPacketOption::Flags(4 << 5)],
+        })
+        .unwrap();
+    writer
+        .write_pcapng_block(PacketBlock {
+            interface_id: 1,
+            drop_count: 0,
+            timestamp: std::time::Duration::ZERO,
+            original_len: frame.len() as u32,
+            data: data.clone(),
+            options: vec![PacketOption::Flags(2 << 5)],
+        })
+        .unwrap();
+    for interface_id in [1, 2] {
+        writer
+            .write_pcapng_block(EnhancedPacketBlock {
+                interface_id,
+                timestamp: std::time::Duration::ZERO,
+                original_len: frame.len() as u32,
+                data: data.clone(),
+                options: vec![],
+            })
+            .unwrap();
+    }
+    let path = temporary_capture_path("pcapng");
+    fs::write(&path, writer.into_inner()).unwrap();
+    let mut reader = CaptureReader::open(&path).unwrap();
+    let mut stream = CaptureReader::open(&path).unwrap();
+    for expected in [4, 2, 4, 4] {
+        let record = reader.next_capture_packet().unwrap().unwrap();
+        assert_eq!(record.fcs_len, Some(expected));
+        let packet = record.decode(&Parser::new()).unwrap();
+        assert_eq!(packet.payload(), Some(&b"data"[..]));
+        let fcs = packet.get::<EthernetFcs>().map(EthernetFcs::as_bytes);
+        assert_eq!(fcs, (expected == 4).then_some(&[1, 2, 3, 4][..]));
+        assert_eq!(packet.to_bytes().unwrap(), frame);
+        assert_eq!(stream.read().unwrap().to_bytes().unwrap(), frame);
+    }
+    fs::remove_file(path).unwrap();
 }
 
 #[test]
@@ -225,6 +346,7 @@ fn ip_capture_records_decode_using_the_declared_link_type() {
     ] {
         for link_type in [link, DataLink::RAW] {
             let record = CaptureRecord {
+                fcs_len: None,
                 timestamp: std::time::Duration::ZERO,
                 original_len: ip.len() as u32,
                 link_type,
@@ -257,6 +379,7 @@ fn cooked_and_loopback_frames_keep_their_headers() {
             Ipv4::default() / Udp::default()
         };
         let short = CapturePacket {
+            fcs_len: None,
             link_type,
             original_len: data.len() as u32,
             data: data[1..].to_vec(),
@@ -264,6 +387,7 @@ fn cooked_and_loopback_frames_keep_their_headers() {
         let truncated = short.decode(&Parser::new());
         data.extend(ip.finalize_into_bytes().unwrap());
         let record = CapturePacket {
+            fcs_len: None,
             link_type,
             original_len: data.len() as u32,
             data,
@@ -298,6 +422,7 @@ fn raw_and_cooked_ipv4_padding_stays_outside_the_datagram() {
         data.extend_from_slice(&ip);
         data.extend_from_slice(&[0; 6]);
         let mut record = CapturePacket {
+            fcs_len: None,
             link_type,
             original_len: data.len() as u32,
             data,
