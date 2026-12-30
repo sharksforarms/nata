@@ -44,7 +44,7 @@ const TSHARK_IGNORE_FIELDS: &[&str] = &[
     "eth.stream",
     "eth.trailer",
     "ip.addr",
-    "ip.checksum.status",
+    "ip.checksum_calculated",
     "ip.dsfield.*",
     "ip.dst_host",
     "ip.flags.*",
@@ -67,7 +67,6 @@ const TSHARK_IGNORE_FIELDS: &[&str] = &[
     "ipv6.tclass.*",
     "tcp.ack_raw",
     "tcp.analysis*",
-    "tcp.checksum.status",
     "tcp.completeness*",
     "tcp.connection*",
     "tcp.fingerprint*",
@@ -88,13 +87,12 @@ const TSHARK_IGNORE_FIELDS: &[&str] = &[
     "tcp.time*",
     "tcp.window_size",
     "tcp.window_size_scalefactor",
-    "udp.checksum.status",
+    "mptcp.*",
     "udp.port",
     "udp.pdu.size",
     "udp.stream",
     "udp.stream.*",
     "udp.time*",
-    "icmp.checksum.status",
     "icmp.data",
     "icmp.data_time*",
     "icmp.ident_le",
@@ -104,7 +102,7 @@ const TSHARK_IGNORE_FIELDS: &[&str] = &[
     "icmp.unused",
 ];
 
-pub(crate) fn run_tshark_json(path: &Path) -> Result<Value, String> {
+pub(crate) fn run_tshark_json(path: &Path, verify_checksums: bool) -> Result<Value, String> {
     let program = env::var_os(TSHARK_PROGRAM_ENV).unwrap_or_else(|| "tshark".into());
     let mut command = Command::new(program);
     command
@@ -119,6 +117,14 @@ pub(crate) fn run_tshark_json(path: &Path) -> Result<Value, String> {
         // Omit unrelated application trees before serializing large captures.
         .arg("-J")
         .arg(TSHARK_COMPARE_LAYERS.join(" "));
+
+    if verify_checksums {
+        for protocol in ["ip", "tcp", "udp"] {
+            command
+                .arg("-o")
+                .arg(format!("{protocol}.check_checksum:TRUE"));
+        }
+    }
 
     let output = command
         .output()
@@ -139,10 +145,10 @@ pub(crate) fn run_tshark_json(path: &Path) -> Result<Value, String> {
 
     let value: Value = serde_json::from_slice(&output.stdout)
         .map_err(|error| format!("could not parse TShark JSON: {error}"))?;
-    normalize_tshark_json(value)
+    normalize_tshark_json(value, verify_checksums)
 }
 
-fn normalize_tshark_json(value: Value) -> Result<Value, String> {
+fn normalize_tshark_json(value: Value, verify_checksums: bool) -> Result<Value, String> {
     let packets = value
         .as_array()
         .ok_or_else(|| "TShark JSON root is not an array".to_string())?;
@@ -166,6 +172,16 @@ fn normalize_tshark_json(value: Value) -> Result<Value, String> {
         {
             fields.remove("udp.payload");
         }
+        if !verify_checksums {
+            for field in [
+                "ip.checksum.status",
+                "tcp.checksum.status",
+                "udp.checksum.status",
+                "icmp.checksum.status",
+            ] {
+                fields.remove(field);
+            }
+        }
         normalized.push(fields);
     }
 
@@ -177,6 +193,13 @@ fn flatten_tshark_fields(value: &Value, fields: &mut JsonFields) -> Result<(), S
     match value {
         Value::Object(object) => {
             for (name, value) in object {
+                if let Some(protocol) = name.strip_suffix(".checksum_tree") {
+                    let field = format!("{protocol}.checksum.status");
+                    if let Some(status) = value.get(&field) {
+                        set_field(fields, &field, json_field_value(status)?);
+                    }
+                    continue;
+                }
                 if is_ignored_tshark_field(name) {
                     continue;
                 }
@@ -241,7 +264,7 @@ mod tests {
     fn preserves_udp_payload_bytes() {
         let input = json!([{"_source": {"layers": {"udp": {"udp.payload": "00:ff"}}}}]);
         assert_eq!(
-            normalize_tshark_json(input).unwrap(),
+            normalize_tshark_json(input, false).unwrap(),
             json!([{"udp.payload": ["00:ff"]}])
         );
     }
@@ -287,7 +310,7 @@ mod tests {
                 "tcp.dstport": ["5678"],
                 "tcp.srcport": ["1234", "4321"]
             }]),
-            normalize_tshark_json(input).unwrap()
+            normalize_tshark_json(input, false).unwrap()
         );
     }
 }

@@ -2055,7 +2055,7 @@ tcp-badsegments.pcap pass
 tcp-exp-option-tarr.pcap.gz xfail:mismatch
 tcp-rst-diagnostic.pcap xfail:mismatch
 tcp_coverage.pcapng.gz xfail:unsupported
-tcp_robustness.pcap.gz xfail:parse
+tcp_robustness.pcap.gz pass
 tcpcl_alp.pcap.gz xfail:unsupported
 tcpcl_coverage.pcapng.gz pass
 tcpfp/fp_tcp_android13.pcapng pass

@@ -3,6 +3,12 @@ ipv6-udp.pcap pass
 empty-udp.pcap pass
 icmp-echo.pcap pass
 tcp-syn.pcap pass
+tcp-empty-sack.pcap pass
+bad-ipv4-checksum.pcap pass
+bad-ipv6-udp-checksum.pcap pass
+bad-tcp-checksum.pcap pass
+bad-icmp-checksum.pcap pass
+ipv4-udp-checksum-omitted.pcap pass
 ipv6-tcp-options.pcap pass
 ethernet-padding.pcap pass
 ipv4-first-fragment.pcap pass

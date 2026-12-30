@@ -528,8 +528,9 @@ impl Parser {
 
     /// Parse a complete packet from bytes.
     ///
-    /// This is the high-level, strict parsing entry point: it returns an error
-    /// if the parser stops before consuming all input. Use
+    /// Decoding requires readable layer boundaries and returns an error if the
+    /// parser stops before consuming all input. Use [Packet::validate] and
+    /// [Packet::verify_checksums] to check a decoded packet. Use
     /// [`Parser::parse_partial`] when trailing bytes are expected.
     pub fn parse<T: PacketLayer + 'static>(&self, input: &[u8]) -> Result<Packet, PacketError> {
         self.parse_complete::<T>(input, false)

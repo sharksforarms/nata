@@ -75,6 +75,11 @@ impl Packet {
                 if usize::from(tcp.offset.get()) * 4 != len {
                     return Err(invalid("offset"));
                 }
+                if tcp.options.iter().any(|option| {
+                    matches!(option, crate::layer::tcp::TcpOption::SAck { value, .. } if value.is_empty())
+                }) {
+                    return Err(invalid("tcp.sack"));
+                }
             } else if let Some(ether) = any.downcast_ref::<Ether>() {
                 if bindings::ether_type(next).is_some_and(|v| v != ether.ether_type.get()) {
                     return Err(invalid("ether_type"));

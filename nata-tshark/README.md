@@ -13,6 +13,11 @@ capture with an expected comparison failure. The summary reports frames
 that could not be decoded and capture read errors. This checks frame bytes
 independently of the PCAP or PCAPNG container.
 
+The Scapy suite also uses `--verify-checksums` to compare checksum verdicts
+for IPv4, TCP, UDP, and ICMPv4. It includes valid, deliberately incorrect, and
+omitted checksums. The Wireshark corpus compares stored values by default,
+since captures can contain checksum offloading artifacts.
+
 ## Running the suites
 
 Run the commands below from the repository root. Docker builds

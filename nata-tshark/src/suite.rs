@@ -27,6 +27,7 @@ pub(crate) fn run_suite(
     corpus_dir: &Path,
     expectations_file: &Path,
     only: Option<&str>,
+    verify_checksums: bool,
 ) -> Result<i32, String> {
     let expectations = read_expectations(expectations_file)?;
     validate_expectations(corpus_dir, &expectations)?;
@@ -66,7 +67,8 @@ pub(crate) fn run_suite(
                 .map(|(name, _)| {
                     scope.spawn(move || {
                         let mut counts = nata_json::RoundTrips::default();
-                        let observed = run_case(&corpus_dir.join(name), &mut counts);
+                        let observed =
+                            run_case(&corpus_dir.join(name), &mut counts, verify_checksums);
                         (observed, counts)
                     })
                 })
@@ -135,16 +137,17 @@ pub(crate) fn run_suite(
 fn run_case(
     path: &Path,
     counts: &mut nata_json::RoundTrips,
+    verify_checksums: bool,
 ) -> Result<(ExpectedStatus, String), String> {
     use nata_json::Error;
-    let nata = match nata_json::check_capture(path, counts) {
+    let nata = match nata_json::check_capture(path, counts, verify_checksums) {
         Ok(value) => value,
         Err(Error::Capture(s)) => return Ok((ExpectedStatus::Capture, s)),
         Err(Error::Unsupported(s)) => return Ok((ExpectedStatus::Unsupported, s)),
         Err(Error::Parse(s)) => return Ok((ExpectedStatus::Parse, s)),
         Err(Error::Internal(s)) => return Err(s),
     };
-    let tshark = tshark_json::run_tshark_json(path)
+    let tshark = tshark_json::run_tshark_json(path, verify_checksums)
         .map_err(|error| format!("TShark JSON generation failed: {error}"))?;
     if nata == tshark {
         Ok((ExpectedStatus::Pass, String::new()))

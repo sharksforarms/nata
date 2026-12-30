@@ -28,12 +28,18 @@ enum CliCommand {
 
 #[derive(Debug, Args)]
 struct JsonArgs {
+    /// Compare computed checksum status with TShark.
+    #[arg(long)]
+    verify_checksums: bool,
     #[arg(value_name = "CAPTURE")]
     capture: PathBuf,
 }
 
 #[derive(Debug, Args)]
 struct SuiteArgs {
+    /// Compare computed checksum status with TShark.
+    #[arg(long)]
+    verify_checksums: bool,
     #[arg(value_name = "CAPTURES_DIR")]
     corpus_dir: PathBuf,
     #[arg(value_name = "EXPECTATIONS_FILE")]
@@ -44,6 +50,9 @@ struct SuiteArgs {
 
 #[derive(Debug, Args)]
 struct CompareArgs {
+    /// Compare computed checksum status with TShark.
+    #[arg(long)]
+    verify_checksums: bool,
     #[arg(value_name = "CAPTURES_DIR")]
     corpus_dir: PathBuf,
     #[arg(value_name = "CAPTURE")]
@@ -52,29 +61,36 @@ struct CompareArgs {
 
 pub(crate) fn run() -> Result<i32, String> {
     match Cli::parse().command {
-        CliCommand::Json(args) => run_json_command(&args.capture),
+        CliCommand::Json(args) => run_json_command(&args.capture, args.verify_checksums),
         CliCommand::Suite(args) => suite::run_suite(
             &args.corpus_dir,
             &args.expectations_file,
             args.only.as_deref(),
+            args.verify_checksums,
         ),
-        CliCommand::Compare(args) => run_compare_command(&args.corpus_dir, &args.capture),
+        CliCommand::Compare(args) => {
+            run_compare_command(&args.corpus_dir, &args.capture, args.verify_checksums)
+        }
     }
 }
 
-fn run_json_command(capture_path: &Path) -> Result<i32, String> {
+fn run_json_command(capture_path: &Path, verify_checksums: bool) -> Result<i32, String> {
     let capture = nata_json::read_capture(capture_path)?;
-    let value = nata_json::render_json(&capture)?;
+    let value = nata_json::render_json(&capture, verify_checksums)?;
     let mut stdout = std::io::stdout();
     diff::write_json_value(&mut stdout, &value)
 }
 
-fn run_compare_command(corpus_dir: &Path, capture_name: &str) -> Result<i32, String> {
+fn run_compare_command(
+    corpus_dir: &Path,
+    capture_name: &str,
+    verify_checksums: bool,
+) -> Result<i32, String> {
     let capture_path = suite::capture_path(corpus_dir, capture_name)?;
     let nata = nata_json::read_capture(&capture_path)
-        .and_then(|capture| nata_json::render_json(&capture))
+        .and_then(|capture| nata_json::render_json(&capture, verify_checksums))
         .map_err(String::from);
-    let tshark = tshark_json::run_tshark_json(&capture_path);
+    let tshark = tshark_json::run_tshark_json(&capture_path, verify_checksums);
     let matches = match (&nata, &tshark) {
         (Ok(nata), Ok(tshark)) => nata == tshark,
         _ => false,

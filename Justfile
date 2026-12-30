@@ -101,9 +101,9 @@ tshark-scapy capture="": _check-tshark
     python3 "$fixtures/generate.py" "$captures"
     name={{ quote(capture) }}
     if [ -n "$name" ]; then
-        cargo +{{toolchain}} run -p nata-tshark -- compare "$captures" "$name"
+        cargo +{{toolchain}} run -p nata-tshark -- compare "$captures" "$name" --verify-checksums
     else
-        cargo +{{toolchain}} run -p nata-tshark -- suite "$captures" "$fixtures/expectations.txt"
+        cargo +{{toolchain}} run -p nata-tshark -- suite "$captures" "$fixtures/expectations.txt" --verify-checksums
     fi
 
 lint:

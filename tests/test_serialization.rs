@@ -1,6 +1,46 @@
 #![cfg(feature = "std")]
 
 use nata::prelude::*;
+
+#[test]
+fn empty_tcp_sack_preserves_framing_but_fails_validation() -> Result<(), PacketError> {
+    let mut tcp = Tcp::new(50001, 50002);
+    tcp.options.extend([
+        TcpOption::SAck {
+            length: 2,
+            value: Vec::new(),
+        },
+        TcpOption::NOP,
+        TcpOption::NOP,
+    ]);
+    let payload = b"abcdefgh";
+    let bytes =
+        (Ether::default() / Ipv4::default() / tcp / Raw::new(payload)).finalize_into_bytes()?;
+    let packet = parse(&bytes)?;
+    assert_eq!(packet.payload(), Some(&payload[..]));
+    assert_eq!(packet.get::<Tcp>().unwrap().options.len(), 3);
+    assert_eq!(packet.to_bytes()?, bytes);
+    assert_eq!(
+        packet.validate(),
+        Err(PacketError::InvalidField {
+            index: 2,
+            field: "tcp.sack",
+        })
+    );
+    assert!(packet
+        .verify_checksums()?
+        .iter()
+        .all(|check| check.status == ChecksumStatus::Valid));
+
+    // Claim one block, even though the TCP header only has four option bytes.
+    let mut malformed = bytes;
+    malformed[14 + 20 + 20 + 1] = 10;
+    assert!(matches!(
+        parse(&malformed),
+        Err(PacketError::Parse { layer: "Tcp", .. })
+    ));
+    Ok(())
+}
 use pnet::packet::{icmp, ipv4, ipv6, tcp, udp, Packet as _};
 
 fn stable_bytes(packet: &mut Packet) -> Vec<u8> {

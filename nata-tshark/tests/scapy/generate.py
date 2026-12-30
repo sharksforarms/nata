@@ -20,6 +20,26 @@ def cases():
     yield "empty-udp", eth / ip / udp
     yield "icmp-echo", eth / ip / ICMP(id=42, seq=7) / b"ping"
     yield "tcp-syn", eth / ip / TCP(sport=50001, dport=50002, seq=12345)
+    yield "tcp-empty-sack", eth / ip / TCP(
+        sport=50001,
+        dport=50002,
+        flags="A",
+        options=[("SAck", ()), ("NOP", None), ("NOP", None)],
+    ) / b"data"
+
+    for name, packet, layer in [
+        ("bad-ipv4-checksum", eth / ip / udp / b"hi", IP),
+        ("bad-ipv6-udp-checksum", eth / ip6 / udp / b"hi", UDP),
+        ("bad-tcp-checksum", eth / ip / TCP(sport=50001, dport=50002), TCP),
+        ("bad-icmp-checksum", eth / ip / ICMP(id=42, seq=7) / b"ping", ICMP),
+    ]:
+        encoded = Ether(bytes(packet))
+        encoded[layer].chksum ^= 2
+        yield name, encoded
+    yield "ipv4-udp-checksum-omitted", eth / ip / UDP(
+        sport=50001, dport=50002, chksum=0
+    ) / b"hi"
+
     yield "ipv6-tcp-options", eth / ip6 / TCP(
         sport=50001,
         dport=50002,

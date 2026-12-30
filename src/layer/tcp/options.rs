@@ -53,6 +53,8 @@ pub enum TcpOption {
         #[deku(assert_eq = "2")]
         length: u8,
     },
+    /// Selective acknowledgment. A captured option can have no blocks.
+    /// Packet validation reports an empty option as invalid.
     #[deku(id = "0x05")]
     SAck {
         #[deku(update = "{u8::try_from(
@@ -61,7 +63,7 @@ pub enum TcpOption {
             .and_then(|v| v.checked_add(2))
             .ok_or_else(|| DekuError::Parse(\"overflow when parsing SAckData length\".into()))?
         )?}")]
-        #[deku(assert = "*length >= 10 && (*length - 2) % 8 == 0")]
+        #[deku(assert = "*length >= 2 && (*length - 2) % 8 == 0")]
         length: u8,
         #[deku(
             count = "(*length - 2) / 8",
@@ -164,7 +166,7 @@ mod tests {
             &hex!("0301AA"),
             &hex!("0401"),
             &hex!("0809d3845879407337de"),
-            &hex!("0502"),
+            &hex!("0501"),
             &hex!("050be4d6c0f0e4d6cba000"),
         ] {
             assert!(TcpOption::from_bytes((bytes, 0)).is_err(), "{:?}", bytes);
@@ -177,6 +179,7 @@ mod tests {
         case(&hex!("0204BBAA"), TcpOption::MSS { length: 4, value: 0xBBAA }),
         case(&hex!("0303AA"), TcpOption::WScale { length: 3, value: 0xAA }),
         case(&hex!("0402"), TcpOption::SAckOK { length: 2 }),
+        case(&hex!("0502"), TcpOption::SAck { length: 2, value: vec![] }),
         case(&hex!("050ae4d6c0f0e4d6cba0"), TcpOption::SAck {
             length: 10,
             value: vec![SAckData { begin: 3839279344, end: 3839282080 }]
