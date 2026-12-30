@@ -160,6 +160,12 @@ fn normalize_tshark_json(value: Value) -> Result<Value, String> {
                 flatten_tshark_fields(layer, &mut fields)?;
             }
         }
+        // TShark can export a zero-byte UDP payload as an empty string.
+        // Nata omits the field when there are no payload bytes.
+        if matches!(fields.get("udp.payload").map(Vec::as_slice), Some([payload]) if payload.is_empty())
+        {
+            fields.remove("udp.payload");
+        }
         normalized.push(fields);
     }
 

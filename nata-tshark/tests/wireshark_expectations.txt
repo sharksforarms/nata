@@ -1,10 +1,11 @@
 # Expected parser-comparison status for Wireshark test/captures.
-# Wireshark revision: 0c664a7729ae8854148b0d9be7183afea2262320.
+# Wireshark revision: d31ca063c8d0a8fa51b6781a7b0378c81776e9ed.
 # Format: <capture filename> <pass|xfail:category>.
 # Captures and generated TShark JSON are fetched/generated outside this repository.
 HI2Operations_coverage.pcapng.gz xfail:unsupported
 a21_coverage.pcapng.gz xfail:unsupported
 a2a.pcapng pass
+a2aPizzaBurger.pcapng xfail:mismatch
 a2a_coverage.pcap.gz pass
 aarp_coverage.pcapng.gz xfail:unsupported
 aasp_coverage.pcap.gz pass
@@ -1087,6 +1088,8 @@ kerberos_walks.pcapng.gz pass
 kingfisher_coverage.pcap.gz pass
 kink_coverage.pcapng.gz xfail:unsupported
 kismet_coverage.pcap.gz pass
+kismet_gps.pcapng xfail:unsupported
+kismet_gps_coverage.pcapng.gz xfail:mismatch
 klm_coverage.pcap.gz pass
 knet_coverage.pcap.gz pass
 knxip_DataSec.pcap pass
@@ -1203,9 +1206,6 @@ mcdata_coverage.pcapng.gz pass
 mcpe_batch_wrap.pcap.gz xfail:unsupported
 mcpe_coverage.pcapng.gz pass
 mctp-control.pcapng xfail:unsupported
-mctp-ingress-scope.pcapng xfail:unsupported
-mctp-smbus-ingress.pcapng xfail:unsupported
-mctp-smbus-reassembly.pcapng xfail:unsupported
 mctp-smbus.pcapng xfail:unsupported
 mctp-transport.pcapng xfail:unsupported
 mctp-version-state.pcapng pass
@@ -1424,53 +1424,28 @@ null_coverage.pcapng.gz xfail:mismatch
 nvme-mi-admin-features.pcapng pass
 nvme-mi-admin-identify.pcapng pass
 nvme-mi-admin-logpage.pcapng pass
-nvme-mi-admin-transfer.pcapng pass
-nvme-mi-control.pcapng pass
 nvme-mi-csi-candidate.pcapng pass
-nvme-mi-csi-lid-names.pcapng pass
-nvme-mi-decode-correctness.pcapng pass
-nvme-mi-features-sel.pcapng pass
-nvme-mi-frame-rules.pcapng pass
-nvme-mi-identify-underlying.pcapng pass
-nvme-mi-identify-win.pcapng pass
-nvme-mi-logpage-desc.pcapng pass
-nvme-mi-logpage-fixed.pcapng pass
-nvme-mi-mfr-defaults.pcapng pass
 nvme-mi-mi-commands.pcapng xfail:unsupported
-nvme-mi-mi4.pcapng pass
-nvme-mi-p2-5.pcapng pass
-nvme-mi-pda.pcapng pass
-nvme-mi-pel-events.pcapng pass
-nvme-mi-pel.pcapng pass
-nvme-mi-rate-limiting.pcapng pass
-nvme-mi-ror-tag-owner.pcapng pass
 nvme-mi-security.pcapng pass
-nvme-mi-sliced-context.pcapng pass
-nvme-mi-spec-revisions-fields.pcapng pass
-nvme-mi-spec-revisions.pcapng pass
 nvme-mi-tcg-cross-layer.pcapng pass
 nvme-mi-tcg-failed-send.pcapng pass
-nvme-mi-tcg-field-checks.pcapng pass
 nvme-mi-tcg.pcapng pass
 nvme-mi-transactions.pcapng xfail:unsupported
 nvme-mi-types.pcapng xfail:unsupported
-nvme-mi-voltage.pcapng pass
 nvme-tcp-admin.pcapng pass
-nvme-tcp-ddgst-truncated.pcapng pass
+nvme-tcp-data-ends.pcapng pass
 nvme-tcp-fdp-events.pcapng pass
-nvme-tcp-h2c-digest.pcapng pass
 nvme-tcp-io.pcapng pass
-nvme-tcp-pdu-queue-parity.pcapng pass
-nvme-tcp-plen-zero.pcapng pass
-nvme-tcp-security.pcapng pass
-nvme-tcp-split-header.pcapng pass
+nvme-tcp-tcg-failed-recv.pcapng pass
 nvme-tcp-tcg-failed-send.pcapng pass
-nvme-tcp-truncated.pcapng pass
 nvme_coverage.pcap.gz pass
 nvme_devpers_fdp.pcap.gz pass
 nvme_mi_mi_coverage.pcapng.gz xfail:unsupported
+nvme_rdma_completed.pcap.gz pass
 nvme_rdma_coverage.pcap.gz pass
 nvme_rdma_null_data.pcap.gz xfail:unsupported
+nvme_rdma_split_capsules.pcap.gz pass
+nvme_rdma_transfers.pcap.gz pass
 nvme_tcp_coverage.pcap.gz pass
 nwmtp_coverage.pcap.gz pass
 nwp_coverage.pcap.gz pass
@@ -1718,6 +1693,7 @@ rc-v3_coverage.pcap.gz pass
 rc-v3_nesting.pcapng.gz xfail:unsupported
 rdm-etc_coverage.pcap.gz pass
 rdm_coverage.pcap.gz pass
+rdp_audin.pcapng.gz pass
 rdp_cliprdr_coverage.pcapng.gz pass
 rdp_cliprdr_longnames.pcapng.gz xfail:unsupported
 rdp_conctrl_coverage.pcapng.gz pass
@@ -1731,6 +1707,7 @@ rdp_edisp.pcapng.gz pass
 rdp_multitransport_coverage.pcapng.gz xfail:unsupported
 rdp_rail_coverage.pcapng.gz pass
 rdp_snd_coverage.pcapng.gz pass
+rdp_telemetry.pcapng.gz pass
 rdp_transport_links.pcapng.gz xfail:unsupported
 rdp_udp_coverage.pcapng.gz xfail:unsupported
 rdpudp_empty_data.pcapng.gz pass
@@ -2304,8 +2281,8 @@ uci_coverage.pcapng.gz xfail:unsupported
 ucp_coverage.pcap.gz pass
 ucp_irastring.pcap.gz pass
 udld_coverage.pcap.gz pass
-# In frame 5, Nata rejects 12 surplus bytes as TrailingData(12).
-# Wireshark includes them in udp.payload (24 bytes instead of 12).
+# In frame 5, Nata rejects 12 bytes of UDP surplus as TrailingData(12).
+# Wireshark's 12-byte UDP payload export was fixed upstream.
 # https://gitlab.com/wireshark/wireshark/-/merge_requests/29109
 udp_coverage.pcapng.gz xfail:parse
 udp_depth_leak.pcap.gz pass
