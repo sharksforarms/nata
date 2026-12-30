@@ -466,14 +466,14 @@ dlep_coverage.pcap.gz pass
 dlm3_coverage.pcap.gz pass
 dlsw_coverage.pcap.gz pass
 dmgr.pcapng pass
-dmp_coverage.pcap.gz xfail:mismatch
+dmp_coverage.pcap.gz pass
 dmp_ids.pcap.gz pass
 dmx_coverage.pcap.gz xfail:unsupported
 dnp_coverage.pcap.gz pass
 dns+icmp.pcapng.gz pass
-dns-mdns.pcap xfail:mismatch
+dns-mdns.pcap pass
 dns-ooo.pcap pass
-dns_coverage.pcap.gz xfail:mismatch
+dns_coverage.pcap.gz pass
 dns_edns_expire.pcap pass
 dns_edns_key_tag.pcap pass
 dns_llq.pcap pass
@@ -1678,7 +1678,7 @@ radio_coverage.pcap.gz xfail:unsupported
 radio_coverage_ampdu.pcap.gz xfail:unsupported
 radiotap_coverage.pcap.gz xfail:unsupported
 radiotap_iter_coverage.pcap.gz xfail:unsupported
-radius_coverage.pcap.gz xfail:mismatch
+radius_coverage.pcap.gz pass
 radius_coverage_malformed.pcap.gz pass
 radius_decrypt_truncated.pcap.gz pass
 radius_dict_coverage.pcap.gz pass

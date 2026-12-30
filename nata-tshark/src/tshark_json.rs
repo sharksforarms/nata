@@ -165,7 +165,7 @@ fn normalize_tshark_json(value: Value, verify_checksums: bool) -> Result<Value, 
         let mut fields = JsonFields::new();
         for (layer_name, layer) in layers {
             if TSHARK_COMPARE_LAYERS.contains(&layer_name.as_str()) {
-                flatten_tshark_fields(layer, &mut fields)?;
+                flatten_tshark_fields(layer, &mut fields, false)?;
             }
         }
         // TShark can export a zero-byte UDP payload as an empty string.
@@ -191,10 +191,24 @@ fn normalize_tshark_json(value: Value, verify_checksums: bool) -> Result<Value, 
         .map_err(|error| format!("could not normalize TShark JSON: {error}"))
 }
 
-fn flatten_tshark_fields(value: &Value, fields: &mut JsonFields) -> Result<(), String> {
+fn flatten_tshark_fields(
+    value: &Value,
+    fields: &mut JsonFields,
+    inside_icmp_error: bool,
+) -> Result<(), String> {
     match value {
         Value::Object(object) => {
+            let inside_icmp_error = inside_icmp_error
+                || matches!(
+                    object.get("icmp.type").and_then(Value::as_str),
+                    Some("3" | "4" | "5" | "11" | "12")
+                );
             for (name, value) in object {
+                // An ICMP error can contain another IP packet. Nata preserves
+                // that quote as ICMP data, so compare only the outer fields.
+                if inside_icmp_error && !name.starts_with("icmp.") {
+                    continue;
+                }
                 if let Some(protocol) = name.strip_suffix(".checksum_tree") {
                     let field = format!("{protocol}.checksum.status");
                     if let Some(status) = value.get(&field) {
@@ -207,11 +221,11 @@ fn flatten_tshark_fields(value: &Value, fields: &mut JsonFields) -> Result<(), S
                 }
 
                 match value {
-                    Value::Object(_) => flatten_tshark_fields(value, fields)?,
+                    Value::Object(_) => flatten_tshark_fields(value, fields, inside_icmp_error)?,
                     Value::Array(values) => {
                         if values.iter().all(Value::is_object) {
                             for value in values {
-                                flatten_tshark_fields(value, fields)?;
+                                flatten_tshark_fields(value, fields, inside_icmp_error)?;
                             }
                         } else {
                             for value in values {
@@ -227,7 +241,7 @@ fn flatten_tshark_fields(value: &Value, fields: &mut JsonFields) -> Result<(), S
         }
         Value::Array(values) if values.iter().all(Value::is_object) => {
             for value in values {
-                flatten_tshark_fields(value, fields)?;
+                flatten_tshark_fields(value, fields, inside_icmp_error)?;
             }
         }
         _ => return Err(format!("TShark protocol tree is not an object: {value}")),
@@ -268,6 +282,38 @@ mod tests {
         assert_eq!(
             normalize_tshark_json(input, false).unwrap(),
             json!([{"udp.payload": ["00:ff"]}])
+        );
+    }
+
+    #[test]
+    fn compares_outer_icmp_error_fields_without_flattening_the_quote() {
+        let input = json!([{"_source": {"layers": {
+            "ip": {"ip.src": "192.0.2.1"},
+            "icmp": {
+                "icmp.type": "3",
+                "icmp.code": "3",
+                "icmp.checksum": "0xabcd",
+                "ip": {"ip.src": "198.51.100.2"},
+                "udp": {"udp.dstport": "53"},
+                "dns": {"dns.id": "0x002a"}
+            }
+        }}}]);
+        let expected = json!([{
+            "ip.src": ["192.0.2.1"],
+            "icmp.type": ["3"],
+            "icmp.code": ["3"],
+            "icmp.checksum": ["0xabcd"]
+        }]);
+        assert_eq!(
+            normalize_tshark_json(input.clone(), false).unwrap(),
+            expected
+        );
+
+        let mut different_outer_header = input;
+        different_outer_header[0]["_source"]["layers"]["icmp"]["icmp.code"] = json!("1");
+        assert_ne!(
+            normalize_tshark_json(different_outer_header, false).unwrap(),
+            expected,
         );
     }
 
