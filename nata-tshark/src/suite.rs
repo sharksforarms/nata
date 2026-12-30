@@ -58,18 +58,29 @@ pub(crate) fn run_suite(
     // and keep output in manifest order regardless of completion order.
     let jobs = std::thread::available_parallelism().map_or(1, |n| n.get().min(4));
     let mut counts = SuiteCounts::default();
+    let mut round_trips = nata_json::RoundTrips::default();
     for batch in selected.chunks(jobs) {
         let results = std::thread::scope(|scope| {
             let handles: Vec<_> = batch
                 .iter()
-                .map(|(name, _)| scope.spawn(move || run_case(&corpus_dir.join(name))))
+                .map(|(name, _)| {
+                    scope.spawn(move || {
+                        let mut counts = nata_json::RoundTrips::default();
+                        let observed = run_case(&corpus_dir.join(name), &mut counts);
+                        (observed, counts)
+                    })
+                })
                 .collect();
             handles
                 .into_iter()
                 .map(|handle| handle.join().unwrap())
                 .collect::<Vec<_>>()
         });
-        for ((name, expected_status), observed) in batch.iter().zip(results) {
+        for ((name, expected_status), (observed, frames)) in batch.iter().zip(results) {
+            round_trips.checked += frames.checked;
+            round_trips.opaque += frames.opaque;
+            round_trips.undecodable += frames.undecodable;
+            round_trips.read_errors += frames.read_errors;
             match observed {
                 Ok((ExpectedStatus::Pass, _)) if **expected_status == ExpectedStatus::Pass => {
                     counts.pass += 1;
@@ -104,6 +115,10 @@ pub(crate) fn run_suite(
 
     println!();
     println!(
+        "round trips: {} verified ({} opaque), {} undecodable frames skipped, {} capture read errors",
+        round_trips.checked, round_trips.opaque, round_trips.undecodable, round_trips.read_errors
+    );
+    println!(
         "summary: {} pass, {} expected failure, {} failure, {} unexpected pass, {} unclassified",
         counts.pass, counts.xfail, counts.fail, counts.xpass, counts.unclassified
     );
@@ -117,16 +132,18 @@ pub(crate) fn run_suite(
 
 // Only known comparison outcomes can appear in an expectations file.
 // Tool, I/O and projection errors always fail the suite.
-fn run_case(path: &Path) -> Result<(ExpectedStatus, String), String> {
+fn run_case(
+    path: &Path,
+    counts: &mut nata_json::RoundTrips,
+) -> Result<(ExpectedStatus, String), String> {
     use nata_json::Error;
-    let nata =
-        match nata_json::read_capture(path).and_then(|capture| nata_json::render_json(&capture)) {
-            Ok(value) => value,
-            Err(Error::Capture(s)) => return Ok((ExpectedStatus::Capture, s)),
-            Err(Error::Unsupported(s)) => return Ok((ExpectedStatus::Unsupported, s)),
-            Err(Error::Parse(s)) => return Ok((ExpectedStatus::Parse, s)),
-            Err(Error::Internal(s)) => return Err(s),
-        };
+    let nata = match nata_json::check_capture(path, counts) {
+        Ok(value) => value,
+        Err(Error::Capture(s)) => return Ok((ExpectedStatus::Capture, s)),
+        Err(Error::Unsupported(s)) => return Ok((ExpectedStatus::Unsupported, s)),
+        Err(Error::Parse(s)) => return Ok((ExpectedStatus::Parse, s)),
+        Err(Error::Internal(s)) => return Err(s),
+    };
     let tshark = tshark_json::run_tshark_json(path)
         .map_err(|error| format!("TShark JSON generation failed: {error}"))?;
     if nata == tshark {

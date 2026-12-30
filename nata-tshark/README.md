@@ -6,6 +6,13 @@ and TShark, then compare normalized JSON fields packet by packet. The
 Ethernet, Linux cooked capture, BSD loopback, IPv4, IPv6, TCP, UDP and ICMP.
 A match only covers the compared fields.
 
+Both suites also re-encode every frame Nata can read and decode, including
+unsupported link types preserved as raw bytes. They compare the result with
+the captured frame bytes. A round-trip mismatch fails the suite even for a
+capture with an expected comparison failure. The summary reports frames
+that could not be decoded and capture read errors. This checks frame bytes
+independently of the PCAP or PCAPNG container.
+
 ## Running the suites
 
 Run the commands below from the repository root. Docker builds
