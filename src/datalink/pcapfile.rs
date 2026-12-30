@@ -10,12 +10,15 @@ use crate::{
     Packet, PacketError, Parser,
 };
 use flate2::read::MultiGzDecoder;
-use pcap_file::pcap::{PcapPacket, PcapReader, PcapWriter};
+use pcap_file::pcap::{PcapError, PcapPacket, PcapReader, PcapWriter};
 use pcap_file::pcapng::{Block, PcapNgReader};
-pub use pcap_file::{pcap::PcapHeader, DataLink, TsResolution};
+pub use pcap_file::{
+    pcap::{PcapHeader, PcapTsResolution as TsResolution},
+    DataLink,
+};
 use std::{
     borrow::Cow,
-    convert::{TryFrom, TryInto},
+    convert::TryFrom,
     fs::File,
     io::{Cursor, Read, Write},
     path::Path,
@@ -128,7 +131,7 @@ impl<R: Read> PcapFileReader<R> {
     /// Read from a byte stream with the supplied parser.
     pub fn with_parser(reader: R, parser: Parser) -> Result<Self, DataLinkError> {
         Ok(Self {
-            reader: PcapReader::new(reader)?,
+            reader: PcapReader::new(reader).map_err(PcapError::from)?,
             parser,
         })
     }
@@ -146,22 +149,14 @@ fn read_record<R: Read>(
     reader: &mut PcapReader<R>,
 ) -> Result<Option<CaptureRecord<'_>>, DataLinkError> {
     let header = reader.header();
-    let Some(raw) = reader.next_raw_packet().transpose()? else {
+    let Some(record) = reader.next_packet().transpose().map_err(PcapError::from)? else {
         return Ok(None);
     };
-    // Only the captured length is bounded by snaplen. A truncated frame's
-    // original length can exceed it, which pcap-file 2's next_packet rejects.
-    if raw.incl_len > header.snaplen || raw.incl_len > raw.orig_len {
-        return Err(DataLinkError::InvalidRecord(
-            "invalid captured length".into(),
-        ));
-    }
-    let record = raw.try_into_pcap_packet(header.ts_resolution, u32::MAX)?;
     Ok(Some(CaptureRecord {
-        timestamp: record.timestamp,
-        original_len: record.orig_len,
+        timestamp: record.timestamp(),
+        original_len: record.orig_len(),
         link_type: header.datalink,
-        data: record.data,
+        data: record.into_data(),
     }))
 }
 
@@ -177,7 +172,7 @@ impl<W: Write> PcapFileWriter<W> {
     pub fn with_header(writer: W, header: PcapHeader) -> Result<Self, DataLinkError> {
         Ok(Self {
             link_type: header.datalink,
-            writer: PcapWriter::with_header(writer, header)?,
+            writer: PcapWriter::with_header(writer, header).map_err(PcapError::from)?,
         })
     }
     /// Write a record without decoding. Reject mismatched link types.
@@ -187,16 +182,14 @@ impl<W: Write> PcapFileWriter<W> {
                 "capture link type mismatch".into(),
             ));
         }
-        self.writer.write_packet(&PcapPacket::new(
-            record.timestamp,
-            record.original_len,
-            &record.data,
-        ))?;
+        let packet = PcapPacket::new(record.timestamp, record.original_len, record.data.as_ref())
+            .map_err(PcapError::from)?;
+        self.writer.write_packet(&packet).map_err(PcapError::from)?;
         Ok(())
     }
     /// Recover the underlying stream.
     pub fn into_inner(self) -> W {
-        self.writer.into_writer()
+        self.writer.into_inner()
     }
 }
 
@@ -233,14 +226,7 @@ enum ReaderKind {
     },
     PcapNg {
         reader: PcapNgReader<Box<dyn Read + Send>>,
-        interfaces: Vec<PcapNgInterface>,
     },
-}
-
-#[derive(Clone, Copy)]
-struct PcapNgInterface {
-    link_type: DataLink,
-    snaplen: u32,
 }
 
 /// Auto-detect classic PCAP, PCAPNG and gzip-compressed captures.
@@ -292,10 +278,9 @@ impl CaptureReader {
         let reader = if is_pcapng {
             ReaderKind::PcapNg {
                 reader: PcapNgReader::new(source)?,
-                interfaces: Vec::new(),
             }
         } else {
-            let reader = PcapReader::new(source)?;
+            let reader = PcapReader::new(source).map_err(PcapError::from)?;
             ReaderKind::Pcap { reader }
         };
 
@@ -334,8 +319,8 @@ where
         ReaderKind::Pcap { reader } => read_record(reader)?
             .map(|record| process(record.link_type, record.original_len, &record.data))
             .transpose(),
-        ReaderKind::PcapNg { reader, interfaces } => loop {
-            let block = match reader.next_block() {
+        ReaderKind::PcapNg { reader } => loop {
+            let (block, state) = match reader.next_block() {
                 Some(Ok(block)) => block,
                 Some(Err(error)) => return Err(error.into()),
                 None => return Ok(None),
@@ -343,76 +328,47 @@ where
 
             match block {
                 Block::EnhancedPacket(packet) => {
-                    let link_type =
-                        pcapng_link_type(interfaces, packet.interface_id as usize, filename)?;
+                    let link_type = pcapng_link_type(
+                        state.interfaces(),
+                        packet.interface_id as usize,
+                        filename,
+                    )?;
                     return process(link_type, packet.original_len, packet.data.as_ref()).map(Some);
                 }
                 Block::Packet(packet) => {
-                    let link_type =
-                        pcapng_link_type(interfaces, packet.interface_id as usize, filename)?;
+                    let link_type = pcapng_link_type(
+                        state.interfaces(),
+                        packet.interface_id as usize,
+                        filename,
+                    )?;
                     return process(link_type, packet.original_len, packet.data.as_ref()).map(Some);
                 }
                 Block::SimplePacket(packet) => {
-                    let interface = interfaces.first().copied().ok_or_else(|| {
-                        DataLinkError::InvalidRecord(format!(
-                            "simple packet in {} has no interface description",
-                            filename
-                        ))
-                    })?;
-                    let original_len = packet.original_len;
-                    let captured_len = captured_len(original_len, interface.snaplen, filename)?;
-                    let data = packet.data.as_ref();
-                    if data.len() < captured_len {
-                        return Err(DataLinkError::InvalidRecord(format!(
-                            "simple packet in {} is shorter than its captured length {}",
-                            filename, captured_len
-                        )));
-                    }
-                    return process(interface.link_type, original_len, &data[..captured_len])
-                        .map(Some);
+                    let link_type = pcapng_link_type(state.interfaces(), 0, filename)?;
+                    return process(link_type, packet.original_len, packet.data.as_ref()).map(Some);
                 }
-                Block::SectionHeader(_) => interfaces.clear(),
-                Block::InterfaceDescription(interface) => interfaces.push(PcapNgInterface {
-                    link_type: interface.linktype,
-                    snaplen: interface.snaplen,
-                }),
-                Block::NameResolution(_)
-                | Block::InterfaceStatistics(_)
-                | Block::SystemdJournalExport(_)
-                | Block::Unknown(_) => {}
+                _ => {}
             }
         },
     }
 }
 
 fn pcapng_link_type(
-    interfaces: &[PcapNgInterface],
+    interfaces: &[pcap_file::pcapng::blocks::interface_description::InterfaceDescriptionBlock<
+        '_,
+    >],
     interface_id: usize,
     filename: &str,
 ) -> Result<DataLink, DataLinkError> {
     interfaces
         .get(interface_id)
-        .map(|interface| interface.link_type)
+        .map(|interface| interface.linktype)
         .ok_or_else(|| {
             DataLinkError::InvalidRecord(format!(
                 "packet in {} references missing interface {}",
                 filename, interface_id
             ))
         })
-}
-
-fn captured_len(original_len: u32, snaplen: u32, filename: &str) -> Result<usize, DataLinkError> {
-    let captured_len = if snaplen == 0 {
-        original_len
-    } else {
-        snaplen.min(original_len)
-    };
-    captured_len.try_into().map_err(|_| {
-        DataLinkError::InvalidRecord(format!(
-            "simple packet in {} has an unsupported captured length {}",
-            filename, captured_len
-        ))
-    })
 }
 
 impl PacketRead for CaptureReader {
@@ -462,8 +418,10 @@ mod tests {
     use super::*;
     use pcap_file::pcapng::{
         blocks::{
-            enhanced_packet::EnhancedPacketBlock, interface_description::InterfaceDescriptionBlock,
-            packet::PacketBlock, simple_packet::SimplePacketBlock,
+            enhanced_packet::EnhancedPacketBlock,
+            interface_description::{InterfaceDescriptionBlock, InterfaceDescriptionOption},
+            packet::PacketBlock,
+            simple_packet::SimplePacketBlock,
         },
         PcapNgWriter,
     };
@@ -514,12 +472,14 @@ mod tests {
     }
 
     #[test]
-    fn reads_all_pcapng_packet_block_types() {
+    fn reads_all_pcapng_packet_block_types_with_interface_timezone() {
         let data = vec![0u8; 14];
         let mut writer = PcapNgWriter::new(Vec::new()).unwrap();
-        writer
-            .write_pcapng_block(InterfaceDescriptionBlock::new(DataLink::ETHERNET, 65_535))
-            .unwrap();
+        let mut interface = InterfaceDescriptionBlock::new(DataLink::ETHERNET, 65_535);
+        interface
+            .options
+            .push(InterfaceDescriptionOption::IfTzone(3600));
+        writer.write_pcapng_block(interface).unwrap();
         writer
             .write_pcapng_block(EnhancedPacketBlock {
                 interface_id: 0,
@@ -533,8 +493,7 @@ mod tests {
             .write_pcapng_block(PacketBlock {
                 interface_id: 0,
                 drop_count: 0,
-                timestamp: 0,
-                captured_len: data.len() as u32,
+                timestamp: Duration::ZERO,
                 original_len: data.len() as u32,
                 data: Cow::Owned(data.clone()),
                 options: vec![],

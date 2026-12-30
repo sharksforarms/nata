@@ -46,7 +46,9 @@ fn next_packet(reader: &mut CaptureReader, path: &Path) -> Result<Option<Capture
         use nata::datalink::error::DataLinkError;
         let reason = format!("could not read capture {}: {error:?}", path.display());
         match error {
-            DataLinkError::PcapError(_) | DataLinkError::InvalidRecord(_) => Error::Capture(reason),
+            DataLinkError::PcapError(_)
+            | DataLinkError::PcapNgError(_)
+            | DataLinkError::InvalidRecord(_) => Error::Capture(reason),
             DataLinkError::IoError(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => {
                 Error::Capture(reason)
             }

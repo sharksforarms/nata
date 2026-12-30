@@ -180,8 +180,7 @@ fn pcapng_bytes() -> Vec<u8> {
         .write_pcapng_block(PacketBlock {
             interface_id: 0,
             drop_count: 0,
-            timestamp: 0,
-            captured_len: 2,
+            timestamp: std::time::Duration::ZERO,
             original_len: 4,
             data: Cow::Owned(vec![4, 5]),
             options: vec![],
@@ -190,7 +189,7 @@ fn pcapng_bytes() -> Vec<u8> {
     writer
         .write_pcapng_block(SimplePacketBlock {
             original_len: 4,
-            data: Cow::Owned(vec![6, 7, 8, 9]),
+            data: Cow::Owned(vec![6, 7, 8]),
         })
         .unwrap();
     writer.into_inner()
