@@ -179,7 +179,7 @@ pub mod prelude {
         padding::Padding,
         raw::Raw,
         tcp::{Tcp, TcpFlags, TcpOption},
-        udp::Udp,
+        udp::{Udp, UdpSurplus},
         Field, LayerError, Layers, PacketLayer,
     };
     pub use crate::packet::{

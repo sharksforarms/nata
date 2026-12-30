@@ -52,7 +52,7 @@ fn ipv6_payload_length_limits_bindings_and_keeps_raw_ip_remainder() -> Result<()
 }
 
 #[test]
-fn udp_cannot_consume_ethernet_padding_or_hide_unparsed_ip_bytes() -> Result<(), PacketError> {
+fn udp_preserves_ip_surplus_separately_from_ethernet_padding() -> Result<(), PacketError> {
     let mut frame = (Ether::default() / Ipv4::default() / Udp::default() / Raw::new(b"abc"))
         .finalize_into_bytes()?;
     frame.extend_from_slice(b"pad");
@@ -80,9 +80,63 @@ fn udp_cannot_consume_ethernet_padding_or_hide_unparsed_ip_bytes() -> Result<(),
     });
     let (rest, packet) = parser.parse_partial::<Ether>(&frame)?;
     assert_eq!(packet.payload(), Some(&b"a"[..]));
-    assert_eq!(rest, b"bcpad");
-    assert!(!packet.has::<Padding>());
-    assert!(matches!(parse(&frame), Err(PacketError::TrailingData(5))));
+    assert!(rest.is_empty());
+    assert_eq!(packet.get::<UdpSurplus>().unwrap().data, b"bc");
+    assert_eq!(packet.get::<Padding>().unwrap().data, b"pad");
+    assert_eq!(parse(&frame)?.to_bytes()?, frame);
+    Ok(())
+}
+
+#[test]
+fn udp_coverage_frame_five_preserves_wire_bytes_and_checksums() -> Result<(), PacketError> {
+    // Frame 5 of Wireshark's udp_coverage.pcapng.gz.
+    let mut frame = vec![
+        0x02, 0, 0, 0, 0, 0x02, 0x02, 0, 0, 0, 0, 0x01, 0x08, 0x00, 0x45, 0, 0, 52, 0, 5, 0, 0, 64,
+        17, 0xf6, 0x95, 192, 0, 2, 10, 192, 0, 2, 20, 0x9c, 0x42, 0x9c, 0x43, 0, 20, 0xdc, 0xb4,
+    ];
+    frame.extend_from_slice(b"abcdefghijklmnopqrstuvwx");
+    let mut packet = parse(&frame)?;
+    assert_eq!(packet.payload(), Some(&b"abcdefghijkl"[..]));
+    assert_eq!(packet.get::<UdpSurplus>().unwrap().data, b"mnopqrstuvwx");
+    packet.validate()?;
+    assert_eq!(packet.verify_checksums()?[1].status, ChecksumStatus::Valid);
+    assert_eq!(packet.to_bytes()?, frame);
+    packet.enable_auto_fields().finalize()?;
+    assert_eq!(packet.to_bytes()?, frame);
+
+    packet.set_payload(b"new").finalize()?;
+    assert_eq!(packet.get::<Ipv4>().unwrap().length.get(), 43);
+    assert_eq!(packet.get::<Udp>().unwrap().length.get(), 11);
+    packet.validate()?;
+    assert_eq!(packet.verify_checksums()?[1].status, ChecksumStatus::Valid);
+    assert!(packet.to_bytes()?.ends_with(b"newmnopqrstuvwx"));
+    Ok(())
+}
+
+#[test]
+fn ipv6_udp_surplus_with_no_application_payload() -> Result<(), PacketError> {
+    let frame =
+        (Ipv6::default() / Udp::new(1, 2) / UdpSurplus::new(b"surplus")).finalize_into_bytes()?;
+    let packet = Parser::new().parse::<Ipv6>(&frame)?;
+    assert_eq!(packet.payload(), None);
+    assert_eq!(packet.get::<Ipv6>().unwrap().length.get(), 15);
+    assert_eq!(packet.get::<Udp>().unwrap().length.get(), 8);
+    assert_eq!(packet.get::<UdpSurplus>().unwrap().data, b"surplus");
+    packet.validate()?;
+    assert_eq!(packet.verify_checksums()?[0].status, ChecksumStatus::Valid);
+    assert_eq!(packet.to_bytes()?, frame);
+    Ok(())
+}
+
+#[test]
+fn udp_surplus_does_not_consume_the_remainder_if_decoding_stops_early() -> Result<(), PacketError> {
+    let bytes =
+        (Ipv4::default() / Udp::new(1, 2) / Raw::new(b"data") / UdpSurplus::new(b"surplus"))
+            .finalize_into_bytes()?;
+    let parser = Parser::without_bindings().bind::<Ipv4, Udp>(|_, _| true);
+    let (rest, packet) = parser.parse_partial::<Ipv4>(&bytes)?;
+    assert_eq!(rest, b"datasurplus");
+    assert!(!packet.has::<UdpSurplus>());
     Ok(())
 }
 

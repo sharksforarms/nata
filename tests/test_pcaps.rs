@@ -335,9 +335,11 @@ fn raw_and_cooked_ipv4_padding_stays_outside_the_datagram() {
         assert!(packet.to_bytes().unwrap().ends_with(&[0; 6]));
         // UDP ends one byte inside the IP datagram. That byte is not padding.
         record.data[start + 24..start + 26].copy_from_slice(&12u16.to_be_bytes());
-        assert!(matches!(
-            record.decode(&parser),
-            Err(PacketError::TrailingData(7))
-        ));
+        let packet = record.decode(&parser).unwrap();
+        assert_eq!(packet.payload(), Some(&b"hell"[..]));
+        assert_eq!(packet.get::<UdpSurplus>().unwrap().data, b"o");
+        assert_eq!(packet.get::<Padding>().unwrap().data, [0; 6]);
+        packet.validate().unwrap();
+        assert_eq!(packet.to_bytes().unwrap(), record.data);
     }
 }

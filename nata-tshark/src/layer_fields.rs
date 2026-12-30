@@ -7,7 +7,7 @@ use nata::layer::{
     padding::Padding,
     raw::Raw,
     tcp::Tcp,
-    udp::Udp,
+    udp::{Udp, UdpSurplus},
     PacketLayer,
 };
 use std::{
@@ -75,7 +75,11 @@ pub(crate) fn set_layer_fields(
     if let Some(layer_value) = layer.as_any().downcast_ref::<Icmp4>() {
         return layer_value.set_fields(fields);
     }
-    if layer.as_any().is::<Raw>() || layer.as_any().is::<Padding>() {
+    // TShark has no separate field for the opaque UDP surplus bytes.
+    if layer.as_any().is::<Raw>()
+        || layer.as_any().is::<Padding>()
+        || layer.as_any().is::<UdpSurplus>()
+    {
         return Ok(());
     }
 
