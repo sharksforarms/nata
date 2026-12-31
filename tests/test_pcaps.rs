@@ -402,6 +402,59 @@ fn cooked_and_loopback_frames_keep_their_headers() {
 }
 
 #[test]
+fn null_decodes_irix_and_legacy_linux_family_headers() {
+    use nata::{datalink::pcapfile::CapturePacket, prelude::*};
+    let ip4 = (Ipv4::default() / Udp::default())
+        .finalize_into_bytes()
+        .unwrap();
+    let ip6 = (Ipv6::default() / Udp::default())
+        .finalize_into_bytes()
+        .unwrap();
+    for (family, payload, want_v6) in [
+        (&[0x00, 0x02, 0x00, 0x00][..], &ip4, false),
+        (&[0x00, 0x00, 0x02, 0x00][..], &ip4, false),
+        (&[0x00, 0x00, 0x08, 0x00][..], &ip4, false),
+        (&[0x00, 0x08, 0x00, 0x00][..], &ip4, false),
+        (&[0x00, 0x00, 0x86, 0xdd][..], &ip6, true),
+    ] {
+        let mut data = family.to_vec();
+        data.extend_from_slice(payload);
+        let packet = CapturePacket {
+            fcs_len: None,
+            link_type: DataLink::NULL,
+            original_len: data.len() as u32,
+            data: data.clone(),
+        }
+        .decode(&Parser::new())
+        .unwrap();
+        assert_eq!(packet.has::<Ipv6>(), want_v6, "family={family:02x?}");
+        assert!(packet.has::<Udp>());
+        assert_eq!(packet.to_bytes().unwrap(), data);
+    }
+}
+
+#[test]
+fn loop_uses_strict_network_order_family() {
+    use nata::{datalink::pcapfile::CapturePacket, prelude::*};
+    let ip = (Ipv4::default() / Udp::default())
+        .finalize_into_bytes()
+        .unwrap();
+    for family in [2u32.to_be_bytes(), 2u32.to_le_bytes()] {
+        let mut data = family.to_vec();
+        data.extend_from_slice(&ip);
+        let packet = CapturePacket {
+            fcs_len: None,
+            link_type: DataLink::LOOP,
+            original_len: data.len() as u32,
+            data,
+        }
+        .decode(&Parser::new())
+        .unwrap();
+        assert_eq!(packet.has::<Ipv4>(), family == 2u32.to_be_bytes());
+    }
+}
+
+#[test]
 fn raw_and_cooked_ipv4_padding_stays_outside_the_datagram() {
     use nata::{datalink::pcapfile::CapturePacket, prelude::*};
     let parser = Parser::new();
@@ -466,4 +519,57 @@ fn raw_and_cooked_ipv4_padding_stays_outside_the_datagram() {
         packet.validate().unwrap();
         assert_eq!(packet.to_bytes().unwrap(), record.data);
     }
+}
+
+#[test]
+fn raw_and_cooked_ipv6_padding_stays_outside_the_datagram() {
+    use nata::{datalink::pcapfile::CapturePacket, prelude::*};
+    let ip = (Ipv6::default() / Udp::new(5000, 5001) / Raw::new(b"hello"))
+        .finalize_into_bytes()
+        .unwrap();
+    let mut sll = vec![0; 16];
+    sll[14..].copy_from_slice(&0x86ddu16.to_be_bytes());
+    let mut sll2 = vec![0; 20];
+    sll2[..2].copy_from_slice(&0x86ddu16.to_be_bytes());
+    for (link_type, mut data) in [
+        (DataLink::RAW, vec![]),
+        (DataLink::IPV6, vec![]),
+        (DataLink::LINUX_SLL, sll),
+        (DataLink::LINUX_SLL2, sll2),
+    ] {
+        let start = data.len();
+        data.extend_from_slice(&ip);
+        data.extend_from_slice(&[0; 6]);
+        let record = CapturePacket {
+            fcs_len: None,
+            link_type,
+            original_len: data.len() as u32,
+            data: data.clone(),
+        };
+        let packet = record.decode(&Parser::new()).unwrap();
+        assert_eq!(packet.payload(), Some(&b"hello"[..]));
+        assert_eq!(packet.get::<Padding>().unwrap().data, [0; 6]);
+        assert_eq!(packet.to_bytes().unwrap(), data);
+        assert!(matches!(
+            Parser::new().parse::<Ipv6>(&data[start..]),
+            Err(PacketError::TrailingData(6))
+        ));
+        packet.validate().unwrap();
+    }
+    // A zero payload length is reserved for empty IPv6 packets and jumbograms.
+    // Without a parsed Jumbo Payload option, retain the bytes as trailing data.
+    let mut jumbo_shape = vec![0; 40];
+    jumbo_shape[0] = 0x60;
+    jumbo_shape[6] = 59;
+    jumbo_shape.extend_from_slice(&[1, 2, 3, 4]);
+    let record = CapturePacket {
+        fcs_len: None,
+        link_type: DataLink::RAW,
+        original_len: jumbo_shape.len() as u32,
+        data: jumbo_shape,
+    };
+    assert!(matches!(
+        record.decode(&Parser::new()),
+        Err(PacketError::TrailingData(4))
+    ));
 }

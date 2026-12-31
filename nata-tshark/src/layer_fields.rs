@@ -1,9 +1,9 @@
 use deku::prelude::DekuContainerWrite;
 use nata::layer::{
-    capture::{LinuxSll, LinuxSll2, Loopback},
+    capture::{LinuxSll, LinuxSll2, Loop, Loopback},
     ether::{Ether, EtherType, EthernetFcs},
     icmp::{Icmp4, IcmpType},
-    ip::{Ipv4, Ipv6},
+    ip::{Ipv4, Ipv6, Ipv6JumboHopByHop},
     padding::Padding,
     raw::Raw,
     tcp::Tcp,
@@ -28,6 +28,14 @@ pub(crate) fn set_layer_fields(
     fields: &mut JsonFields,
 ) -> Result<(), String> {
     if let Some(link) = layer.as_any().downcast_ref::<Loopback>() {
+        if link.family() > 1500 {
+            set_field(fields, "null.type", format!("0x{:04x}", link.family()));
+        } else {
+            set_field(fields, "null.family", link.family().to_string());
+        }
+        return Ok(());
+    }
+    if let Some(link) = layer.as_any().downcast_ref::<Loop>() {
         set_field(fields, "null.family", link.family().to_string());
         return Ok(());
     }
@@ -91,6 +99,7 @@ pub(crate) fn set_layer_fields(
     if layer.as_any().is::<Raw>()
         || layer.as_any().is::<Padding>()
         || layer.as_any().is::<UdpSurplus>()
+        || layer.as_any().is::<Ipv6JumboHopByHop>()
     {
         return Ok(());
     }
@@ -234,13 +243,29 @@ impl TsharkFields for Icmp4 {
             "icmp.checksum",
             format!("0x{:04x}", self.checksum.get()),
         );
-        if matches!(self.icmp_type, IcmpType::EchoRequest | IcmpType::EchoReply) {
+        let timestamp = matches!(
+            self.icmp_type,
+            IcmpType::TimestampRequest | IcmpType::TimestampReply
+        );
+        if timestamp || matches!(self.icmp_type, IcmpType::EchoRequest | IcmpType::EchoReply) {
             set_field(
                 fields,
                 "icmp.ident",
                 ((self.message >> 16) as u16).to_string(),
             );
             set_field(fields, "icmp.seq", (self.message as u16).to_string());
+        }
+        if timestamp {
+            for (field, bytes) in [
+                "icmp.originate_timestamp",
+                "icmp.receive_timestamp",
+                "icmp.transmit_timestamp",
+            ]
+            .iter()
+            .zip(self.data.as_chunks::<4>().0)
+            {
+                set_field(fields, field, u32::from_be_bytes(*bytes).to_string());
+            }
         }
         Ok(())
     }
@@ -296,5 +321,19 @@ mod tests {
             Some(&vec!["192.0.2.1".to_string(), "192.0.2.2".to_string()]),
             fields.get("ip.src")
         );
+    }
+
+    #[test]
+    fn projects_complete_icmp_timestamp_fields_from_truncated_data() {
+        let mut fields = JsonFields::new();
+        let timestamp = Icmp4::new(IcmpType::TimestampReply)
+            .message(0x0002_0001)
+            .data([0, 0, 3, 232, 0, 0, 0, 10, 0, 0]);
+        timestamp.set_fields(&mut fields).unwrap();
+        assert_eq!(fields["icmp.ident"], ["2"]);
+        assert_eq!(fields["icmp.seq"], ["1"]);
+        assert_eq!(fields["icmp.originate_timestamp"], ["1000"]);
+        assert_eq!(fields["icmp.receive_timestamp"], ["10"]);
+        assert!(!fields.contains_key("icmp.transmit_timestamp"));
     }
 }

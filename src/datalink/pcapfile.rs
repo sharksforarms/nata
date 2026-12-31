@@ -2,7 +2,7 @@
 use super::{DataLinkError, PacketRead, PacketWrite};
 use crate::{
     layer::{
-        capture::{LinuxSll, LinuxSll2, Loopback},
+        capture::{LinuxSll, LinuxSll2, Loop, Loopback},
         ether::Ether,
         ip::{Ipv4, Ipv6},
         raw::Raw,
@@ -55,17 +55,24 @@ pub(super) fn decode_frame(
     match link {
         DataLink::LINUX_SLL => parser.parse::<LinuxSll>(data),
         DataLink::LINUX_SLL2 => parser.parse::<LinuxSll2>(data),
-        DataLink::NULL | DataLink::LOOP => parser.parse::<Loopback>(data),
+        DataLink::NULL => parser.parse::<Loopback>(data),
+        DataLink::LOOP => parser.parse::<Loop>(data),
         DataLink::ETHERNET => parser.parse::<Ether>(data),
         DataLink::IPV4 => parser.parse_complete::<Ipv4>(data, true),
-        DataLink::IPV6 => parser.parse::<Ipv6>(data),
+        DataLink::IPV6 => {
+            parser.parse_complete::<Ipv6>(data, ipv6_has_nonzero_payload_length(data))
+        }
         DataLink::RAW => match data.first().map(|b| b >> 4) {
             Some(4) => parser.parse_complete::<Ipv4>(data, true),
-            Some(6) => parser.parse::<Ipv6>(data),
+            Some(6) => parser.parse_complete::<Ipv6>(data, ipv6_has_nonzero_payload_length(data)),
             _ => parser.parse::<Raw>(data),
         },
         _ => parser.parse::<Raw>(data),
     }
+}
+
+fn ipv6_has_nonzero_payload_length(data: &[u8]) -> bool {
+    data.get(4..6).is_some_and(|length| length != [0, 0])
 }
 
 fn decode_captured_frame(

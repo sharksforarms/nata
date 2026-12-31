@@ -45,15 +45,28 @@ impl Packet {
             } else {
                 remaining
             };
-            if layer
-                .payload_len()
+            let next = self.layers[..limit].get(index + 1).map(|l| l.as_ref());
+            let any = layer.as_any();
+            let payload_len = if let Some(ip) = any.downcast_ref::<Ipv6>() {
+                let jumbo = next.and_then(|l| l.as_any().downcast_ref::<Ipv6JumboHopByHop>());
+                match jumbo {
+                    Some(jumbo) if ip.length.get() == 0 => {
+                        Ok(Some(jumbo.jumbo_payload_length() as usize))
+                    }
+                    Some(_) => Err(LayerError::InvalidLength),
+                    None => ip.payload_len(),
+                }
+            } else if let Some(udp) = any.downcast_ref::<Udp>() {
+                udp.contextual_payload_len(Layers(&self.layers[..index]))
+            } else {
+                layer.payload_len()
+            };
+            if payload_len
                 .map_err(|_| invalid("length"))?
                 .is_some_and(|n| n != available - len)
             {
                 return Err(invalid("length"));
             }
-            let next = self.layers[..limit].get(index + 1).map(|l| l.as_ref());
-            let any = layer.as_any();
             if let Some(ip) = any.downcast_ref::<Ipv4>() {
                 if ip.version != 4 {
                     return Err(invalid("version"));
@@ -69,6 +82,19 @@ impl Packet {
                     return Err(invalid("version"));
                 }
                 if bindings::protocol(next, false).is_some_and(|v| v != ip.next_header.get()) {
+                    return Err(invalid("next_header"));
+                }
+            } else if let Some(jumbo) = any.downcast_ref::<Ipv6JumboHopByHop>() {
+                if !self.layers[..index]
+                    .last()
+                    .is_some_and(|l| l.as_any().is::<Ipv6>())
+                {
+                    return Err(invalid("jumbo"));
+                }
+                if !jumbo.is_aligned() {
+                    return Err(invalid("jumbo_alignment"));
+                }
+                if next.is_some_and(|l| l.as_any().is::<Udp>()) && jumbo.next_header() != 17 {
                     return Err(invalid("next_header"));
                 }
             } else if let Some(tcp) = any.downcast_ref::<Tcp>() {
@@ -115,7 +141,8 @@ impl Packet {
         bounds: PacketBounds,
     ) -> Result<ChecksumStatus, PacketError> {
         use ChecksumStatus::*;
-        let prev = self.layers[..index].last().map(|l| l.as_any());
+        let enclosing = Layers(&self.layers[..index]);
+        let prev = enclosing.last().map(|l| l.as_any());
         let layer = self.layers[index].as_any();
         let end = self.layer_end(index, bounds);
         let data = Layers(&self.layers[index..end]).to_bytes()?;
@@ -144,8 +171,16 @@ impl Packet {
             bytes.extend(ip.dst.to_be_bytes());
             bytes.extend([0, protocol]);
             bytes.extend((data.len() as u16).to_be_bytes());
-        } else if let Some(ip) = prev.and_then(|p| p.downcast_ref::<Ipv6>()) {
-            if usize::from(ip.length.get()) != ip_payload_len || layer.is::<Icmp4>() {
+        } else if let Some((ip, transport_len)) = prev
+            .and_then(|p| p.downcast_ref::<Ipv6>())
+            .map(|ip| (ip, u32::from(ip.length.get())))
+            .or_else(|| {
+                udp?;
+                let (ip, jumbo) = Ipv6JumboHopByHop::udp_parent(enclosing)?;
+                Some((ip, jumbo.upper_layer_length()))
+            })
+        {
+            if transport_len as usize != ip_payload_len || layer.is::<Icmp4>() {
                 return Ok(Unverifiable);
             }
             if udp.is_some_and(|u| u.checksum.get() == 0) {
@@ -160,7 +195,8 @@ impl Packet {
         } else {
             return Ok(Unverifiable);
         }
-        if udp.is_some_and(|u| usize::from(u.length.get()) != data.len()) {
+        if udp.is_some_and(|u| u.effective_length(enclosing).map(|n| n as usize) != Ok(data.len()))
+        {
             return Ok(Unverifiable);
         }
         bytes.extend(data);

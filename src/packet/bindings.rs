@@ -14,20 +14,23 @@ Documentation only module, listing the default layer bindings for [Parser](crate
 | [Ipv4] | unfragmented, protocol == Icmp | [Icmp4]
 | [Ipv6] | protocol == Tcp | [Tcp]
 | [Ipv6] | protocol == Udp | [Udp]
+| [Ipv6] | zero payload length, Hop-by-Hop header with Jumbo Payload option | [Ipv6JumboHopByHop]
+| [Ipv6JumboHopByHop] | next header == Udp | [Udp]
 
 [Ether]: crate::layer::ether::Ether
 [Ipv4]: crate::layer::ip::Ipv4
 [Ipv6]: crate::layer::ip::Ipv6
+[Ipv6JumboHopByHop]: crate::layer::ip::Ipv6JumboHopByHop
 [Udp]: crate::layer::udp::Udp
 [Tcp]: crate::layer::tcp::Tcp
 [Icmp4]: crate::layer::icmp::Icmp4
 */
 use crate::{
     layer::{
-        capture::{LinuxSll, LinuxSll2, Loopback},
+        capture::{LinuxSll, LinuxSll2, Loop, Loopback},
         ether::{Ether, EtherType},
         icmp::Icmp4,
-        ip::{IpProtocol, Ipv4, Ipv6},
+        ip::{IpProtocol, Ipv4, Ipv6, Ipv6JumboHopByHop},
         raw::Raw,
         tcp::Tcp,
         udp::Udp,
@@ -53,6 +56,8 @@ pub(super) fn protocol(next: Option<&dyn PacketLayer>, v4: bool) -> Option<IpPro
         Some(IpProtocol::UDP)
     } else if layer.is::<Tcp>() {
         Some(IpProtocol::TCP)
+    } else if !v4 && layer.is::<Ipv6JumboHopByHop>() {
+        Some(IpProtocol::HOPOPT)
     } else if v4 && layer.is::<Icmp4>() {
         Some(IpProtocol::ICMP)
     } else {
@@ -95,6 +100,15 @@ pub(crate) fn create_packetparser() -> Parser {
         Some(match link.family() {
             2 => Decoder::of::<Ipv4>(),
             10 | 24 | 28 | 30 => Decoder::of::<Ipv6>(),
+            0x0800 => Decoder::of::<Ipv4>(),
+            0x86dd => Decoder::of::<Ipv6>(),
+            _ => Decoder::of::<Raw>(),
+        })
+    });
+    pb.bind_layer(|link: &Loop, _| {
+        Some(match link.family() {
+            2 => Decoder::of::<Ipv4>(),
+            10 | 24 | 28 | 30 => Decoder::of::<Ipv6>(),
             _ => Decoder::of::<Raw>(),
         })
     });
@@ -119,8 +133,14 @@ pub(crate) fn create_packetparser() -> Parser {
     });
 
     pb.bind_layer(|ipv6: &Ipv6, _rest| match ipv6.next_header.get() {
+        IpProtocol::HOPOPT if ipv6.length.get() == 0 => Some(Decoder::of::<Ipv6JumboHopByHop>()),
         IpProtocol::TCP => Some(Decoder::of::<Tcp>()),
         IpProtocol::UDP => Some(Decoder::of::<Udp>()),
+        _ => Some(Decoder::of::<Raw>()),
+    });
+
+    pb.bind_layer(|jumbo: &Ipv6JumboHopByHop, _| match jumbo.next_header() {
+        17 => Some(Decoder::of::<Udp>()),
         _ => Some(Decoder::of::<Raw>()),
     });
 

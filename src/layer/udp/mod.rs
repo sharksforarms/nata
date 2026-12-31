@@ -2,7 +2,7 @@
 UDP layer
 */
 
-use crate::layer::ip::{IpProtocol, Ipv4, Ipv6};
+use crate::layer::ip::{IpProtocol, Ipv4, Ipv6, Ipv6JumboHopByHop};
 use crate::layer::Field;
 use crate::layer::{LayerError, Layers, PacketLayer};
 use alloc::{format, string::ToString, vec::Vec};
@@ -40,6 +40,31 @@ pub struct Udp {
 
 impl Udp {
     const HEADER_LEN: usize = 8;
+
+    pub(crate) fn effective_length(&self, prev: Layers<'_>) -> Result<u32, LayerError> {
+        if self.length.get() == 0 {
+            if let Some((_, jumbo)) = Ipv6JumboHopByHop::udp_parent(prev) {
+                let length = jumbo.upper_layer_length();
+                if length > u32::from(u16::MAX) {
+                    return Ok(length);
+                }
+            }
+        }
+        let length = u32::from(self.length.get());
+        if length < Self::HEADER_LEN as u32 {
+            return Err(LayerError::InvalidLength);
+        }
+        Ok(length)
+    }
+
+    pub(crate) fn contextual_payload_len(
+        &self,
+        prev: Layers<'_>,
+    ) -> Result<Option<usize>, LayerError> {
+        Ok(Some(
+            self.effective_length(prev)? as usize - Self::HEADER_LEN,
+        ))
+    }
 
     /// Override the checksum field, including with zero.
     pub fn checksum(mut self, value: u16) -> Self {
@@ -123,10 +148,7 @@ impl Ipv4PseudoHeader {
 
 impl PacketLayer for Udp {
     fn payload_len(&self) -> Result<Option<usize>, LayerError> {
-        usize::from(self.length.get())
-            .checked_sub(Self::HEADER_LEN)
-            .map(Some)
-            .ok_or(LayerError::InvalidLength)
+        self.contextual_payload_len(Layers(&[]))
     }
 
     automatic_fields!(length, checksum);
@@ -138,14 +160,29 @@ impl PacketLayer for Udp {
             .checked_add(udp_payload.len())
             .ok_or_else(|| LayerError::Finalize("UDP length overflow".to_string()))?;
 
-        self.length.resolve(u16::try_from(udp_length).map_err(|_e| {
-            LayerError::Finalize(format!("Invalid Udp length {} > {}", udp_length, u16::MAX))
-        })?);
+        let jumbo_parent = Ipv6JumboHopByHop::udp_parent(prev);
+        let wire_length = match u16::try_from(udp_length) {
+            Ok(length) => length,
+            Err(_) if jumbo_parent.is_some() => 0,
+            Err(_) => {
+                return Err(LayerError::Finalize(format!(
+                    "Invalid Udp length {} > {}",
+                    udp_length,
+                    u16::MAX
+                )))
+            }
+        };
+        self.length.resolve(wire_length);
 
         // Update the udp checksum
         if let Some(prev_layer) = prev.last() {
             let ip_pseudo_header = if let Some(ipv4) = prev_layer.as_any().downcast_ref::<Ipv4>() {
                 Some(Ipv4PseudoHeader::new(ipv4, self.length.get()).to_bytes()?)
+            } else if let Some((ipv6, _)) = jumbo_parent {
+                let length = u32::try_from(udp_length).map_err(|_| LayerError::InvalidLength)?;
+                let mut pseudo = Ipv6PseudoHeader::new(ipv6, length);
+                pseudo.next_header = IpProtocol::UDP;
+                Some(pseudo.to_bytes()?)
             } else if let Some(ipv6) = prev_layer.as_any().downcast_ref::<Ipv6>() {
                 Some(Ipv6PseudoHeader::new(ipv6, u32::from(self.length.get())).to_bytes()?)
             } else {

@@ -4,18 +4,24 @@ Ipv4 and Ipv6 layer
 
 pub mod ipv4;
 pub mod ipv6;
+mod jumbo;
 pub mod protocols;
 
 pub use ipv4::Ipv4;
 pub use ipv6::Ipv6;
+pub use jumbo::Ipv6JumboHopByHop;
 pub use protocols::IpProtocol;
 
 /// 16-bit ip checksum
 pub fn checksum(input: &[u8]) -> u16 {
     let mut sum = 0x00;
     let (chunks, remainder) = input.as_chunks::<2>();
-    for chunk in chunks {
-        sum += u32::from(u16::from_be_bytes(*chunk));
+    // Fold between blocks so even multi-megabyte jumbograms fit the accumulator.
+    for block in chunks.chunks(65535) {
+        for chunk in block {
+            sum += u32::from(u16::from_be_bytes(*chunk));
+        }
+        sum = (sum & 0xffff) + (sum >> 16);
     }
 
     if let [rem] = remainder {

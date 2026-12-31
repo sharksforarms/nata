@@ -41,7 +41,7 @@ pub struct LinuxSll2 {
     pub address: [u8; 8],
 }
 
-/// BSD NULL or LOOP header. NULL uses the capturing host's byte order.
+/// BSD NULL header. The address family usually uses the capturing host's byte order.
 #[derive(Clone, Debug, PartialEq, Eq, DekuRead, DekuWrite)]
 pub struct Loopback {
     /// Original address family bytes.
@@ -49,8 +49,20 @@ pub struct Loopback {
 }
 
 impl Loopback {
-    /// Decode the address family in either byte order for cross-platform captures.
+    /// Decode BSD, IRIX/UNICOS, and legacy Linux loopback headers.
     pub fn family(&self) -> u32 {
+        let [a, b, c, d] = self.family_bytes;
+        // IRIX and UNICOS place a big-endian 16-bit family in the first
+        // halfword, followed by zeroes.
+        if c == 0 && d == 0 && a == 0 && (1..=5).contains(&b) {
+            return u32::from(b);
+        }
+        // The byte-swapped form has the small family in the third byte.
+        if a == 0 && b == 0 && (1..=5).contains(&c) && d == 0 {
+            return u32::from(c);
+        }
+        // The ordinary BSD family and legacy Linux EtherType values fit in
+        // the low halfword after accounting for the capture's byte order.
         let be = u32::from_be_bytes(self.family_bytes);
         if be > u16::MAX.into() {
             u32::from_le_bytes(self.family_bytes)
@@ -60,14 +72,31 @@ impl Loopback {
     }
 }
 
+/// DLT_LOOP header, whose address family is always in network byte order.
+#[derive(Clone, Debug, PartialEq, Eq, DekuRead, DekuWrite)]
+pub struct Loop {
+    /// Network-order address family bytes.
+    pub family_bytes: [u8; 4],
+}
+
+impl Loop {
+    /// Decode the strictly network-order address family.
+    pub fn family(&self) -> u32 {
+        u32::from_be_bytes(self.family_bytes)
+    }
+}
+
 macro_rules! capture_header {
-    ($header:ty, $size:expr $(, $padded:ty)?) => {
+    ($header:ty, $size:expr, $ip_padding:expr) => {
         impl PacketLayer for $header {
-            $(
-                fn accepts_padding(&self, inner: &dyn PacketLayer) -> bool {
-                    inner.as_any().is::<$padded>()
-                }
-            )?
+            fn accepts_padding(&self, inner: &dyn PacketLayer) -> bool {
+                $ip_padding
+                    && (inner.as_any().is::<super::ip::Ipv4>()
+                        || inner
+                            .as_any()
+                            .downcast_ref::<super::ip::Ipv6>()
+                            .is_some_and(|ip| ip.length.get() != 0))
+            }
             fn parse(input: &[u8]) -> Result<(&[u8], Self), LayerError> {
                 let ((rest, _), header) = Self::from_bytes((input, 0))?;
                 Ok((rest, header))
@@ -82,6 +111,7 @@ macro_rules! capture_header {
     };
 }
 
-capture_header!(LinuxSll, 16, super::ip::Ipv4);
-capture_header!(LinuxSll2, 20, super::ip::Ipv4);
-capture_header!(Loopback, 4);
+capture_header!(LinuxSll, 16, true);
+capture_header!(LinuxSll2, 20, true);
+capture_header!(Loopback, 4, false);
+capture_header!(Loop, 4, false);

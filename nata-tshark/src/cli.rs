@@ -90,7 +90,15 @@ fn run_compare_command(
     let nata = nata_json::read_capture(&capture_path)
         .and_then(|capture| nata_json::render_json(&capture, verify_checksums))
         .map_err(String::from);
-    let tshark = tshark_json::run_tshark_json(&capture_path, verify_checksums);
+    let tshark =
+        tshark_json::run_tshark_json(&capture_path, verify_checksums).and_then(|capture| {
+            if capture.capture_events != 0 && capture.packets.as_array().is_some_and(Vec::is_empty)
+            {
+                Err("capture contains only non-packet events".into())
+            } else {
+                Ok(capture.packets)
+            }
+        });
     let matches = match (&nata, &tshark) {
         (Ok(nata), Ok(tshark)) => nata == tshark,
         _ => false,

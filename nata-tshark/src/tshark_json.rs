@@ -24,6 +24,8 @@ const TSHARK_IGNORE_FIELDS: &[&str] = &[
     "frame.process.*",
     "frame.darwin",
     "frame.darwin.process_info.*",
+    // PCAPNG GPS annotations that Wireshark can attach to a packet's frame tree.
+    "kismet_gps",
     "frame.interface_id*",
     "frame.interface_description",
     "frame.encap_type",
@@ -108,13 +110,23 @@ const TSHARK_IGNORE_FIELDS: &[&str] = &[
     "icmp.unused",
 ];
 
-pub(crate) fn run_tshark_json(path: &Path, verify_checksums: bool) -> Result<Value, String> {
+pub(crate) struct TsharkProjection {
+    pub(crate) packets: Value,
+    pub(crate) capture_events: usize,
+}
+
+pub(crate) fn run_tshark_json(
+    path: &Path,
+    verify_checksums: bool,
+) -> Result<TsharkProjection, String> {
     let program = env::var_os(TSHARK_PROGRAM_ENV).unwrap_or_else(|| "tshark".into());
     let mut command = Command::new(program);
     command
         .arg("-n")
         .arg("-o")
         .arg("tcp.relative_sequence_numbers:FALSE")
+        .arg("-o")
+        .arg("eth.fcs:never")
         .arg("-o")
         .arg("eth.check_fcs:FALSE")
         .arg("--no-duplicate-keys")
@@ -151,9 +163,30 @@ pub(crate) fn run_tshark_json(path: &Path, verify_checksums: bool) -> Result<Val
         return Err(format!("TShark exited with status {status}{detail}"));
     }
 
-    let value: Value = serde_json::from_slice(&output.stdout)
+    let records: Vec<Value> = serde_json::from_slice(&output.stdout)
         .map_err(|error| format!("could not parse TShark JSON: {error}"))?;
-    normalize_tshark_json(value, verify_checksums)
+    project_tshark_records(records, verify_checksums)
+}
+
+fn project_tshark_records(
+    mut records: Vec<Value>,
+    verify_checksums: bool,
+) -> Result<TsharkProjection, String> {
+    let count = records.len();
+    records.retain(|record| {
+        let frame = &record["_source"]["layers"]["frame"];
+        // Wireshark exports an encapsulation type for packet records only.
+        // Events have frame numbers and lengths but no link type.
+        frame.get("frame.encap_type").is_some()
+            || frame.get("frame.number").is_none()
+            || frame.get("frame.cap_len").is_none()
+    });
+    let capture_events = count - records.len();
+    let packets = normalize_tshark_json(Value::Array(records), verify_checksums)?;
+    Ok(TsharkProjection {
+        packets,
+        capture_events,
+    })
 }
 
 fn normalize_tshark_json(value: Value, verify_checksums: bool) -> Result<Value, String> {
@@ -173,6 +206,11 @@ fn normalize_tshark_json(value: Value, verify_checksums: bool) -> Result<Value, 
             if TSHARK_COMPARE_LAYERS.contains(&layer_name.as_str()) {
                 flatten_tshark_fields(layer, &mut fields, false)?;
             }
+        }
+        // Removing events leaves gaps in TShark's frame numbers. Nata
+        // numbers packet records consecutively after skipping capture events.
+        if let Some(number) = fields.get_mut("frame.number") {
+            *number = vec![(index + 1).to_string()];
         }
         // TShark can export a zero-byte UDP payload as an empty string.
         // Nata omits the field when there are no payload bytes.
@@ -288,6 +326,29 @@ mod tests {
         assert_eq!(
             normalize_tshark_json(input, false).unwrap(),
             json!([{"udp.payload": ["00:ff"]}])
+        );
+    }
+
+    #[test]
+    fn numbers_packet_records_consecutively_after_event_filtering() {
+        let input = vec![
+            json!({"_source": {"layers": {"frame": {
+                "frame.number": "1", "frame.encap_type": "1", "frame.cap_len": "50",
+                "kismet_gps": {"kismet_gps.lat": "45.0"}
+            }}}}),
+            json!({"_source": {"layers": {"frame": {"frame.number": "2", "frame.cap_len": "16"}}}}),
+            json!({"_source": {"layers": {"frame": {"frame.number": "3", "frame.encap_type": "1", "frame.cap_len": "60"}}}}),
+        ];
+        let expected = json!([
+            {"frame.number": ["1"], "frame.cap_len": ["50"]},
+            {"frame.number": ["2"], "frame.cap_len": ["60"]},
+        ]);
+        let actual = project_tshark_records(input, false).unwrap();
+        assert_eq!(actual.capture_events, 1);
+        assert_eq!(actual.packets, expected);
+        assert_ne!(
+            actual.packets,
+            json!([{"frame.number": ["1"], "frame.cap_len": ["50"]}])
         );
     }
 

@@ -168,9 +168,9 @@ impl Packet {
             let udp = self.layers[..index]
                 .iter()
                 .rposition(|layer| layer.as_any().is::<Udp>());
-            let Some(udp) = udp.filter(|&udp| {
-                index + 1 == end && udp > 0 && is_udp_ip_parent(self.layers[udp - 1].as_ref())
-            }) else {
+            let Some(udp) = udp
+                .filter(|&udp| index + 1 == end && is_udp_ip_parent(Layers(&self.layers[..udp])))
+            else {
                 return Err(PacketError::InvalidField {
                     index,
                     field: "udp_surplus",
@@ -431,17 +431,22 @@ macro_rules! compose {
     )+}
 }
 use crate::layer::{
-    capture::{LinuxSll, LinuxSll2, Loopback},
+    capture::{LinuxSll, LinuxSll2, Loop, Loopback},
     ether::{Ether, EthernetFcs},
     icmp::Icmp4,
-    ip::{Ipv4, Ipv6},
+    ip::{Ipv4, Ipv6, Ipv6JumboHopByHop},
     tcp::Tcp,
     udp::{Udp, UdpSurplus},
 };
-compose!(LinuxSll, LinuxSll2, Loopback, Ether, Ipv4, Ipv6, Tcp, Udp, Icmp4, Raw, Padding);
+compose!(LinuxSll, LinuxSll2, Loopback, Loop, Ether, Ipv4, Ipv6, Tcp, Udp, Icmp4, Raw, Padding);
 
-fn is_udp_ip_parent(layer: &dyn PacketLayer) -> bool {
-    let layer = layer.as_any();
+fn is_udp_ip_parent(prev: Layers<'_>) -> bool {
+    if Ipv6JumboHopByHop::udp_parent(prev).is_some() {
+        return true;
+    }
+    let Some(layer) = prev.last().map(|l| l.as_any()) else {
+        return false;
+    };
     layer.is::<Ipv6>()
         || layer
             .downcast_ref::<Ipv4>()
@@ -653,7 +658,15 @@ impl Parser {
                 return Err(PacketError::NoProgress(offset));
             }
             let consumed = rest.len() - remaining.len();
-            let payload_len = layer.payload_len().map_err(|source| match source {
+            let any = layer.as_any();
+            let payload_len = if let Some(ip) = any.downcast_ref::<Ipv6>() {
+                Ipv6JumboHopByHop::payload_bound(ip, remaining).map(Some)
+            } else if let Some(udp) = any.downcast_ref::<Udp>() {
+                udp.contextual_payload_len(Layers(&layers))
+            } else {
+                layer.payload_len()
+            }
+            .map_err(|source| match source {
                 LayerError::InvalidLength => PacketError::InvalidField {
                     index: layers.len(),
                     field: "length",
@@ -669,9 +682,7 @@ impl Parser {
                 let payload_end = offset + consumed + len.min(remaining.len());
                 if payload_end < end
                     && layer.as_any().is::<Udp>()
-                    && layers
-                        .last()
-                        .is_some_and(|ip| is_udp_ip_parent(ip.as_ref()))
+                    && is_udp_ip_parent(Layers(&layers))
                 {
                     udp_surplus = Some(payload_end..end);
                 }

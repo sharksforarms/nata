@@ -1,7 +1,10 @@
 ipv4-udp.pcap pass
 ipv6-udp.pcap pass
+ipv6-udp-jumbogram.pcap pass
 empty-udp.pcap pass
 icmp-echo.pcap pass
+icmp-timestamp-request.pcap pass
+icmp-timestamp-reply.pcap pass
 tcp-syn.pcap pass
 tcp-empty-sack.pcap pass
 bad-ipv4-checksum.pcap pass
@@ -20,3 +23,7 @@ ethernet-reserved.pcap pass
 raw-ipv4-padding.pcap pass
 sll-ipv4-padding.pcap pass
 sll2-ipv4-padding.pcap pass
+raw-ipv6-padding.pcap pass
+sll-ipv6-padding.pcap pass
+sll2-ipv6-padding.pcap pass
+packets-with-capture-event.pcapng pass

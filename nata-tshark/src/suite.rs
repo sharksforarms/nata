@@ -149,7 +149,13 @@ fn run_case(
     };
     let tshark = tshark_json::run_tshark_json(path, verify_checksums)
         .map_err(|error| format!("TShark JSON generation failed: {error}"))?;
-    if nata == tshark {
+    if nata == tshark.packets {
+        if tshark.capture_events != 0 && nata.as_array().is_some_and(Vec::is_empty) {
+            return Ok((
+                ExpectedStatus::Unsupported,
+                "capture contains only non-packet events".into(),
+            ));
+        }
         Ok((ExpectedStatus::Pass, String::new()))
     } else {
         Ok((ExpectedStatus::Mismatch, "JSON mismatch".into()))

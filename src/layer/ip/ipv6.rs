@@ -1,10 +1,10 @@
 /*!
   Ipv6
 
-  TODO: Ipv6 extension headers
+  RFC 2675 Jumbo Payload support is provided by Ipv6JumboHopByHop.
 */
 
-use super::IpProtocol;
+use super::{IpProtocol, Ipv6JumboHopByHop};
 use crate::layer::Field;
 use crate::layer::{LayerError, Layers, PacketLayer};
 use alloc::{string::ToString, vec::Vec};
@@ -132,6 +132,14 @@ impl PacketLayer for Ipv6 {
 
     automatic_fields!(next_header, length);
     fn finalize(&mut self, _prev: Layers<'_>, next: Layers<'_>) -> Result<(), LayerError> {
+        if next
+            .iter()
+            .next()
+            .is_some_and(|layer| layer.as_any().is::<Ipv6JumboHopByHop>())
+        {
+            self.length.resolve(0);
+            return Ok(());
+        }
         // Update length field
         self.length
             .resolve(u16::try_from(next.encoded_len()?).map_err(|_e| {
