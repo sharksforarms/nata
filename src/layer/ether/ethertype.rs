@@ -2,7 +2,7 @@ use deku::prelude::*;
 
 // Inspired from https://github.com/secdev/scapy/blob/master/scapy/libs/ethertypes.py
 
-/// Ethernet type
+/// Ethernet type or IEEE 802.3 payload length
 #[allow(clippy::upper_case_acronyms)]
 #[derive(Debug, Default, PartialEq, Clone, Copy, DekuRead, DekuWrite)]
 #[deku(
@@ -14,12 +14,12 @@ use deku::prelude::*;
 )]
 #[non_exhaustive]
 pub enum EtherType {
-    /// IEEE 802.3 packet
-    #[deku(id = "0x0004")]
-    IEEE8023,
-    /// Xerox PUP protocol - see 0A00
-    #[deku(id = "0x0200")]
-    PUP,
+    /// IEEE 802.3 payload length, excluding padding.
+    #[deku(id_pat = "0..=1500")]
+    Length(u16),
+    /// Reserved values between the length and EtherType ranges.
+    #[deku(id_pat = "1501..=1535")]
+    Reserved(u16),
     /// XNS
     #[deku(id = "0x0600")]
     NS,
@@ -270,6 +270,17 @@ pub enum EtherType {
     /// Unknown ether type
     #[deku(id_pat = "_")]
     Unknown(u16),
+}
+
+impl EtherType {
+    pub(super) fn in_range(self) -> bool {
+        match self {
+            Self::Length(n) => n <= 1500,
+            Self::Reserved(n) => (1501..=1535).contains(&n),
+            Self::Unknown(n) => n >= 1536,
+            _ => true,
+        }
+    }
 }
 
 #[cfg(test)]

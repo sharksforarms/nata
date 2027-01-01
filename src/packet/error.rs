@@ -22,7 +22,7 @@ pub enum PacketError {
         /// Header field.
         field: &'static str,
     },
-    /// A structural inconsistency.
+    /// An invalid field value or inconsistency between fields.
     InvalidField {
         /// Layer index.
         index: usize,

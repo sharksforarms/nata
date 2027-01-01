@@ -6,7 +6,7 @@ Read and Write packets over an interface
 [`Interface`] is the backend-neutral API for opening a live network interface.
 The selected capture backend is configured through crate features; applications
 do not need to name it. Use [`pcapfile::PcapFile`] when the resource is an
-offline PCAP file.
+offline PCAP file. [`pcapfile::CaptureReader`] also accepts PCAPNG and gzip input.
 
 # Example
 

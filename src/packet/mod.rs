@@ -12,7 +12,7 @@ mod bindings;
 pub mod error;
 pub use error::PacketError;
 
-use crate::layer::{raw::Raw, Layers};
+use crate::layer::{padding::Padding, raw::Raw, LayerError, Layers};
 mod validation;
 pub use validation::{Checksum, ChecksumStatus};
 
@@ -20,6 +20,14 @@ pub use validation::{Checksum, ChecksumStatus};
 #[derive(Debug, Default, Clone)]
 pub struct Packet {
     layers: Vec<LayerOwned>,
+}
+
+#[derive(Clone, Copy)]
+struct PacketBounds {
+    frame_end: usize,
+    padding_start: usize,
+    // UDP layer index and the end of the UDP datagram.
+    udp_surplus: Option<(usize, usize)>,
 }
 
 impl Packet {
@@ -44,7 +52,7 @@ impl Packet {
         Self { layers }
     }
 
-    /// Number of layers, including any terminal raw payload.
+    /// Number of layers, including raw payload and padding.
     pub fn len(&self) -> usize {
         self.layers.len()
     }
@@ -96,21 +104,128 @@ impl Packet {
         old.downcast::<T>().ok().map(|value| *value)
     }
 
-    /// Borrow a terminal Raw payload, if present.
+    fn payload_end(&self) -> usize {
+        let start = self.padding_start(self.frame_end());
+        if start > 0 && self.layers[start - 1].as_any().is::<UdpSurplus>() {
+            start - 1
+        } else {
+            start
+        }
+    }
+
+    fn frame_end(&self) -> usize {
+        if self
+            .layers
+            .last()
+            .is_some_and(|layer| layer.as_any().is::<EthernetFcs>())
+        {
+            self.len() - 1
+        } else {
+            self.len()
+        }
+    }
+
+    fn padding_start(&self, frame_end: usize) -> usize {
+        self.layers[..frame_end]
+            .iter()
+            .rposition(|layer| !layer.as_any().is::<Padding>())
+            .map_or(0, |index| index + 1)
+    }
+
+    fn checked_bounds(&self) -> Result<PacketBounds, PacketError> {
+        let frame_end = self.frame_end();
+        if let Some(index) = self
+            .layers
+            .iter()
+            .position(|layer| layer.as_any().is::<EthernetFcs>())
+        {
+            if index != frame_end
+                || !self
+                    .layers
+                    .first()
+                    .is_some_and(|layer| layer.as_any().is::<Ether>())
+            {
+                return Err(PacketError::InvalidField {
+                    index,
+                    field: "ethernet.fcs",
+                });
+            }
+        }
+        let end = self.padding_start(frame_end);
+        if let Some(index) = self.layers[..end]
+            .iter()
+            .position(|layer| layer.as_any().is::<Padding>())
+        {
+            return Err(PacketError::InvalidField {
+                index,
+                field: "padding",
+            });
+        }
+        let udp_surplus = if let Some(index) = self.layers[..end]
+            .iter()
+            .position(|layer| layer.as_any().is::<UdpSurplus>())
+        {
+            let udp = self.layers[..index]
+                .iter()
+                .rposition(|layer| layer.as_any().is::<Udp>());
+            let Some(udp) = udp
+                .filter(|&udp| index + 1 == end && is_udp_ip_parent(Layers(&self.layers[..udp])))
+            else {
+                return Err(PacketError::InvalidField {
+                    index,
+                    field: "udp_surplus",
+                });
+            };
+            Some((udp, index))
+        } else {
+            None
+        };
+        Ok(PacketBounds {
+            frame_end,
+            padding_start: end,
+            udp_surplus,
+        })
+    }
+
+    // Only the enclosing link layer can include terminal padding in its view.
+    fn layer_end(&self, index: usize, bounds: PacketBounds) -> usize {
+        let end = bounds.padding_start;
+        if index == 0
+            && end > 1
+            && end < bounds.frame_end
+            && self.layers[0].accepts_padding(self.layers[1].as_ref())
+        {
+            bounds.frame_end
+        } else if let Some((udp, surplus)) = bounds.udp_surplus {
+            if (udp..surplus).contains(&index) {
+                return surplus;
+            }
+            end
+        } else {
+            end
+        }
+    }
+
+    /// Borrow the final raw payload before [UdpSurplus], [Padding], and [EthernetFcs].
     pub fn payload(&self) -> Option<&[u8]> {
-        self.layers
+        self.layers[..self.payload_end()]
             .last()?
             .as_any()
             .downcast_ref::<Raw>()
             .map(Raw::payload)
     }
 
-    /// Replace a terminal Raw payload or append one without discarding decoded layers.
+    /// Replace or insert the raw payload before [UdpSurplus], [Padding], and [EthernetFcs].
     pub fn set_payload(&mut self, payload: impl AsRef<[u8]>) -> &mut Self {
-        if self.payload().is_some() {
-            self.layers.pop();
+        let end = self.payload_end();
+        self.invalidate();
+        let raw = Raw::new(payload).into_layer();
+        if end > 0 && self.layers[end - 1].as_any().is::<Raw>() {
+            self.layers[end - 1] = raw;
+        } else {
+            self.layers.insert(end, raw);
         }
-        self.push(Raw::new(payload))
+        self
     }
 
     fn invalidate(&mut self) {
@@ -129,12 +244,15 @@ impl Packet {
 
     /// Infer protocol identifiers, then finalize from the payload outward.
     pub fn finalize(&mut self) -> Result<(), PacketError> {
-        for i in 0..self.len() {
-            let (prev, next) = self.layers.split_at_mut(i + 1);
+        let bounds = self.checked_bounds()?;
+        for i in 0..bounds.padding_start {
+            let limit = self.layer_end(i, bounds);
+            let (prev, next) = self.layers[..limit].split_at_mut(i + 1);
             bindings::infer_protocol(prev[i].as_mut(), next.first().map(|l| l.as_ref()));
         }
-        for i in (0..self.len()).rev() {
-            let (prev, rest) = self.layers.split_at_mut(i);
+        for i in (0..bounds.padding_start).rev() {
+            let limit = self.layer_end(i, bounds);
+            let (prev, rest) = self.layers[..limit].split_at_mut(i);
             let (current, next) = rest.split_at_mut(1);
             current[0].finalize(Layers(prev), Layers(next))?;
             Self::check_ready(current[0].as_ref())?;
@@ -219,8 +337,9 @@ impl Packet {
 
     /// Encode stored fields exactly. Unresolved automatic fields are an error.
     pub fn to_bytes(&self) -> Result<Vec<u8>, PacketError> {
-        self.iter().try_for_each(Self::check_ready)?;
-        Ok(crate::layer::utils::layers_to_bytes(&self.layers)?)
+        let mut bytes = Vec::new();
+        self.encode_into(&mut bytes)?;
+        Ok(bytes)
     }
 
     /// Append stored fields without recalculation. On error, discard appended bytes.
@@ -312,13 +431,27 @@ macro_rules! compose {
     )+}
 }
 use crate::layer::{
-    ether::Ether,
+    capture::{LinuxSll, LinuxSll2, Loop, Loopback},
+    ether::{Ether, EthernetFcs},
     icmp::Icmp4,
-    ip::{Ipv4, Ipv6},
+    ip::{Ipv4, Ipv6, Ipv6JumboHopByHop},
     tcp::Tcp,
-    udp::Udp,
+    udp::{Udp, UdpSurplus},
 };
-compose!(Ether, Ipv4, Ipv6, Tcp, Udp, Icmp4, Raw);
+compose!(LinuxSll, LinuxSll2, Loopback, Loop, Ether, Ipv4, Ipv6, Tcp, Udp, Icmp4, Raw, Padding);
+
+fn is_udp_ip_parent(prev: Layers<'_>) -> bool {
+    if Ipv6JumboHopByHop::udp_parent(prev).is_some() {
+        return true;
+    }
+    let Some(layer) = prev.last().map(|l| l.as_any()) else {
+        return false;
+    };
+    layer.is::<Ipv6>()
+        || layer
+            .downcast_ref::<Ipv4>()
+            .is_some_and(|ip| ip.offset == 0 && ip.flags & 1 == 0)
+}
 
 type DecodeFn = fn(&[u8]) -> Result<(&[u8], LayerOwned), crate::LayerError>;
 
@@ -361,6 +494,10 @@ pub struct Parser {
 
 impl Parser {
     /// Create a packet parser with default bindings.
+    ///
+    /// IPv4 fragment bodies stay in [Raw], including the first fragment.
+    /// The parser does not reassemble datagrams. If a capture ends early
+    /// but the headers decode, use [Packet::validate] to detect missing bytes.
     pub fn new() -> Self {
         Parser::default()
     }
@@ -428,11 +565,55 @@ impl Parser {
 
     /// Parse a complete packet from bytes.
     ///
-    /// This is the high-level, strict parsing entry point: it returns an error
-    /// if the parser stops before consuming all input. Use
+    /// Decoding requires readable layer boundaries and returns an error if the
+    /// parser stops before consuming all input. Use [Packet::validate] and
+    /// [Packet::verify_checksums] to check a decoded packet. Use
     /// [`Parser::parse_partial`] when trailing bytes are expected.
     pub fn parse<T: PacketLayer + 'static>(&self, input: &[u8]) -> Result<Packet, PacketError> {
-        let (rest, packet) = self.parse_partial::<T>(input)?;
+        self.parse_complete::<T>(input, false)
+    }
+
+    /// Parse an Ethernet frame whose captured FCS size is known.
+    ///
+    /// Pass four for a complete FCS or fewer bytes for a truncated FCS.
+    /// The FCS is retained without validation.
+    pub fn parse_ethernet_with_fcs(
+        &self,
+        input: &[u8],
+        fcs_len: usize,
+    ) -> Result<Packet, PacketError> {
+        if input.len() > self.max_bytes {
+            return Err(PacketError::ByteLimit(self.max_bytes));
+        }
+        if fcs_len > 4 {
+            return Err(PacketError::InvalidField {
+                index: 0,
+                field: "ethernet.fcs",
+            });
+        }
+        let split = input
+            .len()
+            .checked_sub(fcs_len)
+            .ok_or(PacketError::Incomplete(fcs_len.saturating_sub(input.len())))?;
+        let (frame, fcs) = input.split_at(split);
+        let mut packet = self.parse::<Ether>(frame)?;
+        if !fcs.is_empty() {
+            if packet.len() >= self.max_layers {
+                return Err(PacketError::LayerLimit(self.max_layers));
+            }
+            packet.layers.push(EthernetFcs::parse(fcs)?.1.into_layer());
+        }
+        Ok(packet)
+    }
+
+    // A raw capture can carry padding beyond the first header's declared
+    // payload. Standalone parsing must still report that remainder.
+    pub(crate) fn parse_complete<T: PacketLayer>(
+        &self,
+        input: &[u8],
+        allow_outer_padding: bool,
+    ) -> Result<Packet, PacketError> {
+        let (rest, packet) = self.parse_inner::<T>(input, allow_outer_padding)?;
         if rest.is_empty() {
             Ok(packet)
         } else {
@@ -445,17 +626,28 @@ impl Parser {
         &self,
         input: &'a [u8],
     ) -> Result<(&'a [u8], Packet), PacketError> {
+        self.parse_inner::<T>(input, false)
+    }
+
+    fn parse_inner<'a, T: PacketLayer>(
+        &self,
+        input: &'a [u8],
+        allow_outer_padding: bool,
+    ) -> Result<(&'a [u8], Packet), PacketError> {
         if input.len() > self.max_bytes {
             return Err(PacketError::ByteLimit(self.max_bytes));
         }
-        let mut layers = vec![];
-        let mut rest = input;
+        let mut layers: Vec<LayerOwned> = vec![];
+        let mut offset = 0;
+        let mut end = input.len();
+        let mut padding_start = None;
+        let mut udp_surplus = None;
         let mut decoder = Decoder::of::<T>();
         loop {
             if layers.len() >= self.max_layers {
                 return Err(PacketError::LayerLimit(self.max_layers));
             }
-            let offset = input.len() - rest.len();
+            let rest = &input[offset..end];
             let (remaining, layer) =
                 (decoder.decode)(rest).map_err(|source| PacketError::Parse {
                     layer: decoder.name,
@@ -465,7 +657,46 @@ impl Parser {
             if remaining.len() >= rest.len() && !remaining.is_empty() {
                 return Err(PacketError::NoProgress(offset));
             }
-            rest = remaining;
+            let consumed = rest.len() - remaining.len();
+            let any = layer.as_any();
+            let payload_len = if let Some(ip) = any.downcast_ref::<Ipv6>() {
+                Ipv6JumboHopByHop::payload_bound(ip, remaining).map(Some)
+            } else if let Some(udp) = any.downcast_ref::<Udp>() {
+                udp.contextual_payload_len(Layers(&layers))
+            } else {
+                layer.payload_len()
+            }
+            .map_err(|source| match source {
+                LayerError::InvalidLength => PacketError::InvalidField {
+                    index: layers.len(),
+                    field: "length",
+                },
+                source => PacketError::Parse {
+                    layer: decoder.name,
+                    offset,
+                    source,
+                },
+            })?;
+            if let Some(len) = payload_len {
+                // Keep short captures readable. Validation reports missing bytes.
+                let payload_end = offset + consumed + len.min(remaining.len());
+                if payload_end < end
+                    && layer.as_any().is::<Udp>()
+                    && is_udp_ip_parent(Layers(&layers))
+                {
+                    udp_surplus = Some(payload_end..end);
+                }
+                end = payload_end;
+                if end < input.len()
+                    && ((layers.is_empty()
+                        && (allow_outer_padding || layer.allows_frame_padding()))
+                        || (layers.len() == 1 && layers[0].accepts_padding(layer.as_ref())))
+                {
+                    padding_start = Some(end);
+                }
+            }
+            offset += consumed;
+            let rest = &input[offset..end];
             let next = if rest.is_empty() {
                 None
             } else {
@@ -484,7 +715,23 @@ impl Parser {
                 None => break,
             }
         }
-        Ok((rest, Packet::from_boxed_layers(layers)))
+        // Preserve the surplus only when the complete UDP payload was decoded.
+        if let Some(range) = udp_surplus.filter(|range| range.start == offset) {
+            if layers.len() >= self.max_layers {
+                return Err(PacketError::LayerLimit(self.max_layers));
+            }
+            offset = range.end;
+            layers.push(UdpSurplus::new(&input[range]).into_layer());
+        }
+        // If decoding stopped early, return one contiguous remainder.
+        if padding_start == Some(offset) {
+            if layers.len() >= self.max_layers {
+                return Err(PacketError::LayerLimit(self.max_layers));
+            }
+            layers.push(Padding::new(&input[offset..]).into_layer());
+            offset = input.len();
+        }
+        Ok((&input[offset..], Packet::from_boxed_layers(layers)))
     }
 }
 

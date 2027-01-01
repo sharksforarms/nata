@@ -21,7 +21,7 @@ If you think a protocol should be included by default in nata, consider contribu
 
 ```rust
 use nata::layer::PacketLayer;
-use nata::layer::ether::{Ether, EtherType, MacAddress};
+use nata::layer::ether::{Ether, EtherType, EthernetFcs, MacAddress};
 # use hexlit::hex;
 
 let data: &[u8] = &hex!("feff200001000000010000000800");
@@ -109,7 +109,7 @@ let parser = Parser::new()
     .bind::<Tcp, Http>(|tcp, _rest| tcp.dport == 80);
 
 // Ether / IP / TCP / "GET /example HTTP/1.1"
-let test_data = hex!("ffffffffffff0000000000000800450000330001000040067cc27f0000017f00000100140050000000000000000050022000ffa20000474554202f6578616d706c6520485454502f312e31");
+let test_data = hex!("ffffffffffff00000000000008004500003d0001000040067cb87f0000017f000001001400500000000000000000500220004d6b0000474554202f6578616d706c6520485454502f312e31");
 let packet = parser.parse::<Ether>(&test_data).unwrap();
 
 assert_eq!("Ether / Ipv4 / Tcp / Http", packet.summary());
@@ -172,12 +172,14 @@ pub fn parse_partial(input: &[u8]) -> Result<(&[u8], packet::Packet), packet::Pa
 /// Convenient imports for packet construction, parsing, inspection, and I/O.
 pub mod prelude {
     pub use crate::layer::{
-        ether::{Ether, EtherType, MacAddress},
+        capture::{LinuxSll, LinuxSll2, Loop, Loopback},
+        ether::{Ether, EtherType, EthernetFcs, MacAddress},
         icmp::{Icmp4, IcmpType},
-        ip::{IpProtocol, Ipv4, Ipv6},
+        ip::{IpProtocol, Ipv4, Ipv6, Ipv6JumboHopByHop},
+        padding::Padding,
         raw::Raw,
         tcp::{Tcp, TcpFlags, TcpOption},
-        udp::Udp,
+        udp::{Udp, UdpSurplus},
         Field, LayerError, Layers, PacketLayer,
     };
     pub use crate::packet::{

@@ -44,9 +44,11 @@ pub mod error;
 pub(crate) mod utils;
 pub use error::LayerError;
 
+pub mod capture;
 pub mod ether;
 pub mod icmp;
 pub mod ip;
+pub mod padding;
 pub mod raw;
 pub mod tcp;
 pub mod udp;
@@ -110,6 +112,26 @@ impl<'a> Layers<'a> {
 /// cloneable, implementors must also be `Clone` (or provide a
 /// [`LayerClone`] implementation).
 pub trait PacketLayer: core::fmt::Debug + AsAny + LayerClone + Send + Sync + 'static {
+    /// Declared payload size in bytes, excluding this header. The parser
+    /// bounds the next decoder by this size and the available input. Return
+    /// `None` to inherit the enclosing boundary, or `Some(0)` for no payload.
+    fn payload_len(&self) -> Result<Option<usize>, LayerError> {
+        Ok(None)
+    }
+
+    /// Preserve bytes beyond this layer's own declared payload as padding
+    /// when it is the outermost frame. Padding is excluded from its length.
+    fn allows_frame_padding(&self) -> bool {
+        false
+    }
+
+    /// Whether the outermost layer accepts padding after this directly
+    /// encapsulated layer's declared payload. Other trailing bytes remain
+    /// unconsumed. Only an accepting outer layer sees padding in `finalize`.
+    fn accepts_padding(&self, _inner: &dyn PacketLayer) -> bool {
+        false
+    }
+
     /// First unresolved field, if this layer needs finalization.
     fn pending_field(&self) -> Option<&'static str> {
         None

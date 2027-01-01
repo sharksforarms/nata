@@ -63,15 +63,15 @@ fn read_packets_debug(input: &[u8]) -> Result<String, String> {
         packet_count += 1;
 
         let (unparsed, packet) =
-            parse_captured_packet(&packet_parser, header.datalink, &captured.data)
+            parse_captured_packet(&packet_parser, header.datalink, captured.data())
                 .map_err(|error| format!("Could not decode packet {packet_count}: {error:?}"))?;
 
         writeln!(
             &mut output,
             "Packet {packet_count} (timestamp: {:?}, captured: {} bytes, original: {} bytes):\n{packet:#?}",
-            captured.timestamp,
-            captured.data.len(),
-            captured.orig_len,
+            captured.timestamp(),
+            captured.data().len(),
+            captured.orig_len(),
         )
         .expect("writing to a String cannot fail");
 

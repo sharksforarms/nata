@@ -2,6 +2,32 @@
 
 FROM node:24-bookworm-slim AS node-runtime
 
+# Build the reference decoder and collect its test corpus from one commit.
+FROM rust:1.88-slim-bookworm AS wireshark
+RUN apt-get update \
+    && apt-get install --yes --no-install-recommends \
+        git cmake ninja-build g++ flex bison python3 pkg-config \
+        libpcap-dev libglib2.0-dev libgcrypt20-dev libpcre2-dev libc-ares-dev \
+        libspeexdsp-dev libnghttp2-dev libnghttp3-dev libzstd-dev zlib1g-dev \
+        liblz4-dev libxml2-dev libgnutls28-dev libmaxminddb-dev libbrotli-dev libcap-dev \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY nata-tshark/wireshark-revision /opt/wireshark/revision
+WORKDIR /src
+RUN revision="$(cat /opt/wireshark/revision)" \
+    && git init -q \
+    && git fetch --depth=1 --no-tags https://gitlab.com/wireshark/wireshark.git "$revision" \
+    && git checkout --detach FETCH_HEAD \
+    && test "$(git rev-parse HEAD)" = "$revision" \
+    && cmake -S . -B /opt/wireshark -G Ninja \
+        -DBUILD_wireshark=OFF -DENABLE_WERROR=OFF -DENABLE_PLUGINS=OFF \
+        -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_FLAGS_RELEASE="-O0 -DNDEBUG" \
+        -DCMAKE_CXX_FLAGS_RELEASE="-O0 -DNDEBUG" \
+    && cmake --build /opt/wireshark --target tshark --parallel "$(nproc)" \
+    && mkdir -p /opt/wireshark/test \
+    && cp -a test/captures /opt/wireshark/test/
+RUN cmake --build /opt/wireshark --target copy_data_files
+
 FROM rust:1.88-slim-bookworm AS nata-build
 
 ARG STABLE_TOOLCHAIN=stable
@@ -16,10 +42,19 @@ ARG USER_GID=1000
 COPY --from=node-runtime /usr/local/bin/node /usr/local/bin/node
 
 RUN apt-get update \
-    && apt-get install --yes --no-install-recommends \
+    && DEBIAN_FRONTEND=noninteractive apt-get install --yes --no-install-recommends \
+        git \
         libpcap-dev \
         pkg-config \
+        python3-venv \
+        libglib2.0-0 libgcrypt20 libc-ares2 libspeexdsp1 libnghttp2-14 libnghttp3-3 \
+        libzstd1 zlib1g liblz4-1 libxml2 libgnutls30 libmaxminddb0 libbrotli1 libcap2 \
     && rm -rf /var/lib/apt/lists/*
+
+ENV VIRTUAL_ENV=/opt/scapy
+ENV PATH="${VIRTUAL_ENV}/bin:${PATH}"
+RUN python3 -m venv "$VIRTUAL_ENV" \
+    && python -m pip install --no-cache-dir scapy==2.6.1
 
 RUN rustup toolchain install "${MSRV_TOOLCHAIN}" --profile minimal \
     && rustup toolchain install "${STABLE_TOOLCHAIN}" --profile minimal \
@@ -54,6 +89,12 @@ ENV CARGO_HOME=/home/nata/.cargo \
     NATA_STABLE_TOOLCHAIN=${STABLE_TOOLCHAIN} \
     NATA_MSRV_TOOLCHAIN=${MSRV_TOOLCHAIN} \
     NATA_BETA_TOOLCHAIN=${BETA_TOOLCHAIN}
+
+COPY --from=wireshark /opt/wireshark/run/ /opt/wireshark/run/
+COPY --from=wireshark /opt/wireshark/test/ /opt/wireshark/test/
+COPY --from=wireshark /opt/wireshark/revision /opt/wireshark/revision
+ENV PATH="/opt/wireshark/run:${PATH}"
+RUN tshark --version
 
 USER nata
 WORKDIR /workspace
