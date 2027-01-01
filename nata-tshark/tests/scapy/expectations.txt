@@ -1,4 +1,5 @@
 ipv4-udp.pcap pass
+ipv4-udp-surplus-padding.pcap pass
 ipv6-udp.pcap pass
 ipv6-udp-jumbogram.pcap pass
 empty-udp.pcap pass

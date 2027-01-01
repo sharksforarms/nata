@@ -1,4 +1,4 @@
-use crate::{diff, nata_json, suite, tshark_json};
+use crate::{diff, nata_json, projection::Reference, suite};
 use clap::{Args, Parser, Subcommand};
 use std::{
     io::IsTerminal,
@@ -8,7 +8,7 @@ use std::{
 #[derive(Debug, Parser)]
 #[command(
     name = "nata-tshark",
-    about = "Compare Nata packet parsing with TShark JSON",
+    about = "Compare Nata packet parsing with TShark or Scapy",
     arg_required_else_help = true
 )]
 struct Cli {
@@ -22,7 +22,7 @@ enum CliCommand {
     Json(JsonArgs),
     /// Run the compatibility suite against a capture directory.
     Suite(SuiteArgs),
-    /// Compare one capture's Nata and TShark JSON projections.
+    /// Compare the packet projections for one capture.
     Compare(CompareArgs),
 }
 
@@ -37,6 +37,9 @@ struct JsonArgs {
 
 #[derive(Debug, Args)]
 struct SuiteArgs {
+    /// Reference decoder to compare with Nata.
+    #[arg(long, value_enum, default_value = "tshark")]
+    reference: Reference,
     /// Compare computed checksum status with TShark.
     #[arg(long)]
     verify_checksums: bool,
@@ -50,6 +53,9 @@ struct SuiteArgs {
 
 #[derive(Debug, Args)]
 struct CompareArgs {
+    /// Reference decoder to compare with Nata.
+    #[arg(long, value_enum, default_value = "tshark")]
+    reference: Reference,
     /// Compare computed checksum status with TShark.
     #[arg(long)]
     verify_checksums: bool,
@@ -62,16 +68,35 @@ struct CompareArgs {
 pub(crate) fn run() -> Result<i32, String> {
     match Cli::parse().command {
         CliCommand::Json(args) => run_json_command(&args.capture, args.verify_checksums),
-        CliCommand::Suite(args) => suite::run_suite(
-            &args.corpus_dir,
-            &args.expectations_file,
-            args.only.as_deref(),
-            args.verify_checksums,
-        ),
+        CliCommand::Suite(args) => {
+            check_options(args.reference, args.verify_checksums)?;
+            suite::run_suite(
+                &args.corpus_dir,
+                &args.expectations_file,
+                args.only.as_deref(),
+                args.reference,
+                args.verify_checksums,
+            )
+        }
         CliCommand::Compare(args) => {
-            run_compare_command(&args.corpus_dir, &args.capture, args.verify_checksums)
+            check_options(args.reference, args.verify_checksums)?;
+            run_compare_command(
+                &args.corpus_dir,
+                &args.capture,
+                args.reference,
+                args.verify_checksums,
+            )
         }
     }
+}
+
+fn check_options(reference: Reference, verify_checksums: bool) -> Result<(), String> {
+    if reference == Reference::Scapy && verify_checksums {
+        return Err(
+            "Scapy compares stored checksum values and does not support --verify-checksums".into(),
+        );
+    }
+    Ok(())
 }
 
 fn run_json_command(capture_path: &Path, verify_checksums: bool) -> Result<i32, String> {
@@ -84,23 +109,22 @@ fn run_json_command(capture_path: &Path, verify_checksums: bool) -> Result<i32, 
 fn run_compare_command(
     corpus_dir: &Path,
     capture_name: &str,
+    reference: Reference,
     verify_checksums: bool,
 ) -> Result<i32, String> {
     let capture_path = suite::capture_path(corpus_dir, capture_name)?;
-    let nata = nata_json::read_capture(&capture_path)
-        .and_then(|capture| nata_json::render_json(&capture, verify_checksums))
+    let nata = nata_json::check_capture(
+        &capture_path,
+        &mut nata_json::RoundTrips::default(),
+        reference,
+        verify_checksums,
+    )
+    .map_err(String::from);
+    let expected = reference
+        .read(&capture_path, verify_checksums)
         .map_err(String::from);
-    let tshark =
-        tshark_json::run_tshark_json(&capture_path, verify_checksums).and_then(|capture| {
-            if capture.capture_events != 0 && capture.packets.as_array().is_some_and(Vec::is_empty)
-            {
-                Err("capture contains only non-packet events".into())
-            } else {
-                Ok(capture.packets)
-            }
-        });
-    let matches = match (&nata, &tshark) {
-        (Ok(nata), Ok(tshark)) => nata == tshark,
+    let matches = match (&nata, &expected) {
+        (Ok(nata), Ok(expected)) => nata == expected,
         _ => false,
     };
 
@@ -108,12 +132,12 @@ fn run_compare_command(
     diff::write_json_section(&mut stdout, &format!("Nata JSON: {capture_name}"), &nata)?;
     diff::write_json_section(
         &mut stdout,
-        &format!("TShark JSON: {capture_name}"),
-        &tshark,
+        &format!("{} JSON: {capture_name}", reference.name()),
+        &expected,
     )?;
 
     if !matches {
-        let diff = diff::json_diff(&nata, &tshark);
+        let diff = diff::json_diff(&nata, &expected);
         let color = stdout.is_terminal();
         diff::write_json_value_section(&mut stdout, &format!("JSON diff: {capture_name}"), &diff)?;
         diff::write_readable_diff_section(
@@ -121,6 +145,7 @@ fn run_compare_command(
             &format!("Readable JSON diff: {capture_name}"),
             &diff,
             color,
+            reference.name(),
         )?;
     }
     println!("comparison: {}", if matches { "MATCH" } else { "MISMATCH" });

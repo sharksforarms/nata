@@ -13,3 +13,4 @@ clap = { version = "4", features = ["derive"] }
 deku = "0.21"
 nata = { path = "..", default-features = false, features = ["std"] }
 serde_json = "1"
+serde = { version = "1", features = ["derive"] }

@@ -61,6 +61,9 @@ def cases():
 
     # Freeze IP and UDP lengths/checksums before appending Ethernet padding.
     frame = bytes(eth / ip / udp / b"hi")
+    # The five IP payload bytes after UDP are separate from Ethernet padding.
+    short_udp = bytes(eth / IP(src=ip.src, dst=ip.dst, len=35) / udp / b"hi")
+    yield "ipv4-udp-surplus-padding", Ether((short_udp + b"extra").ljust(60, b"\x00"))
     padded = IP(bytes(ip / udp / b"hello") + bytes(6))
     yield "raw-ipv4-padding", padded
     yield "sll-ipv4-padding", CookedLinux(proto=0x0800) / padded

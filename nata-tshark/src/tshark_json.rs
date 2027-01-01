@@ -1,6 +1,14 @@
-use crate::layer_fields::{set_field, JsonFields};
+use crate::{
+    layer_fields::{set_field, JsonFields},
+    projection::{LayerProjection, PacketProjection, Packets},
+};
 use serde_json::Value;
-use std::{env, path::Path, process::Command};
+use std::{
+    collections::{BTreeMap, VecDeque},
+    env,
+    path::Path,
+    process::Command,
+};
 
 const TSHARK_PROGRAM_ENV: &str = "NATA_TSHARK";
 
@@ -111,7 +119,7 @@ const TSHARK_IGNORE_FIELDS: &[&str] = &[
 ];
 
 pub(crate) struct TsharkProjection {
-    pub(crate) packets: Value,
+    pub(crate) packets: Packets,
     pub(crate) capture_events: usize,
 }
 
@@ -189,7 +197,7 @@ fn project_tshark_records(
     })
 }
 
-fn normalize_tshark_json(value: Value, verify_checksums: bool) -> Result<Value, String> {
+fn normalize_tshark_json(value: Value, verify_checksums: bool) -> Result<Packets, String> {
     let packets = value
         .as_array()
         .ok_or_else(|| "TShark JSON root is not an array".to_string())?;
@@ -201,38 +209,79 @@ fn normalize_tshark_json(value: Value, verify_checksums: bool) -> Result<Value, 
             .and_then(|source| source.get("layers"))
             .and_then(Value::as_object)
             .ok_or_else(|| format!("TShark JSON packet {} has no _source.layers", index + 1))?;
-        let mut fields = JsonFields::new();
-        for (layer_name, layer) in layers {
-            if TSHARK_COMPARE_LAYERS.contains(&layer_name.as_str()) {
-                flatten_tshark_fields(layer, &mut fields, false)?;
+        let mut projection = PacketProjection::default();
+        let mut occurrences: BTreeMap<&str, VecDeque<LayerProjection>> = BTreeMap::new();
+        for (kind, layer) in layers {
+            if !TSHARK_COMPARE_LAYERS.contains(&kind.as_str()) {
+                continue;
+            }
+            if kind == "frame" {
+                flatten_tshark_fields(layer, &mut projection.frame, false)?;
+                continue;
+            }
+            // --no-duplicate-keys groups repeated protocol trees in arrays.
+            let trees = layer
+                .as_array()
+                .map_or_else(|| std::slice::from_ref(layer), Vec::as_slice);
+            for tree in trees {
+                let mut fields = JsonFields::new();
+                flatten_tshark_fields(tree, &mut fields, false)?;
+                if !verify_checksums {
+                    for field in [
+                        "ip.checksum.status",
+                        "tcp.checksum.status",
+                        "udp.checksum.status",
+                        "icmp.checksum.status",
+                    ] {
+                        fields.remove(field);
+                    }
+                }
+                // Nata omits udp.payload for an empty datagram.
+                if matches!(fields.get("udp.payload").map(Vec::as_slice), Some([payload]) if payload.is_empty())
+                {
+                    fields.remove("udp.payload");
+                }
+                if !fields.is_empty() {
+                    occurrences
+                        .entry(kind)
+                        .or_default()
+                        .push_back(LayerProjection {
+                            kind: kind.clone(),
+                            fields,
+                        });
+                }
             }
         }
+
+        // The protocol sequence restores the interleaving between array
+        // entries, such as IPv4 / IPv6 / IPv4. Nested ICMP quotes have already
+        // been filtered out, so descriptors without a matching tree are skipped.
+        if let Some(sequence) = layers
+            .get("frame")
+            .and_then(|frame| frame.get("frame.protocols"))
+            .and_then(Value::as_str)
+        {
+            for protocol in sequence.split(':') {
+                if let Some(layer) = occurrences.get_mut(protocol).and_then(VecDeque::pop_front) {
+                    projection.layers.push(layer);
+                }
+            }
+        }
+        // Keep any exposed fields even when TShark provides no sequence
+        // entry for them. They must remain visible to the comparison.
+        projection
+            .layers
+            .extend(occurrences.into_values().flatten());
+
         // Removing events leaves gaps in TShark's frame numbers. Nata
         // numbers packet records consecutively after skipping capture events.
-        if let Some(number) = fields.get_mut("frame.number") {
+        if let Some(number) = projection.frame.get_mut("frame.number") {
             *number = vec![(index + 1).to_string()];
         }
-        // TShark can export a zero-byte UDP payload as an empty string.
-        // Nata omits the field when there are no payload bytes.
-        if matches!(fields.get("udp.payload").map(Vec::as_slice), Some([payload]) if payload.is_empty())
-        {
-            fields.remove("udp.payload");
-        }
-        if !verify_checksums {
-            for field in [
-                "ip.checksum.status",
-                "tcp.checksum.status",
-                "udp.checksum.status",
-                "icmp.checksum.status",
-            ] {
-                fields.remove(field);
-            }
-        }
-        normalized.push(fields);
+        normalized.push(projection);
     }
 
-    serde_json::to_value(normalized)
-        .map_err(|error| format!("could not normalize TShark JSON: {error}"))
+    Ok(normalized)
 }
 
 fn flatten_tshark_fields(
@@ -320,13 +369,40 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    fn flat(packets: Packets) -> Value {
+        serde_json::to_value(
+            packets
+                .into_iter()
+                .map(PacketProjection::into_flat_fields)
+                .collect::<Vec<_>>(),
+        )
+        .unwrap()
+    }
+
     #[test]
     fn preserves_udp_payload_bytes() {
         let input = json!([{"_source": {"layers": {"udp": {"udp.payload": "00:ff"}}}}]);
         assert_eq!(
-            normalize_tshark_json(input, false).unwrap(),
+            flat(normalize_tshark_json(input, false).unwrap()),
             json!([{"udp.payload": ["00:ff"]}])
         );
+    }
+
+    #[test]
+    fn restores_interleaved_protocol_occurrences() {
+        let input = json!([{"_source": {"layers": {
+            "frame": {"frame.protocols": "eth:ethertype:ip:ipv6:ip:udp:data"},
+            "eth": {"eth.type": "0x0800"},
+            "ip": [{"ip.src": "192.0.2.1"}, {"ip.src": "192.0.2.2"}],
+            "ipv6": {"ipv6.version": "6"},
+            "udp": {"udp.payload": "00:ff"}
+        }}}]);
+        let packets = normalize_tshark_json(input, false).unwrap();
+        let layers = &packets[0].layers;
+        let order: Vec<_> = layers.iter().map(|layer| layer.kind.as_str()).collect();
+        assert_eq!(order, ["eth", "ip", "ipv6", "ip", "udp"]);
+        assert_eq!(layers[1].fields["ip.src"], ["192.0.2.1"]);
+        assert_eq!(layers[3].fields["ip.src"], ["192.0.2.2"]);
     }
 
     #[test]
@@ -345,9 +421,10 @@ mod tests {
         ]);
         let actual = project_tshark_records(input, false).unwrap();
         assert_eq!(actual.capture_events, 1);
-        assert_eq!(actual.packets, expected);
+        let actual = flat(actual.packets);
+        assert_eq!(actual, expected);
         assert_ne!(
-            actual.packets,
+            actual,
             json!([{"frame.number": ["1"], "frame.cap_len": ["50"]}])
         );
     }
@@ -369,7 +446,7 @@ mod tests {
             }
         }}}]);
         assert_eq!(
-            normalize_tshark_json(input, false).unwrap(),
+            flat(normalize_tshark_json(input, false).unwrap()),
             json!([{"frame.number": ["1"], "ip.flags": ["0x01"], "ip.frag_offset": ["5"]}]),
         );
     }
@@ -394,14 +471,14 @@ mod tests {
             "icmp.checksum": ["0xabcd"]
         }]);
         assert_eq!(
-            normalize_tshark_json(input.clone(), false).unwrap(),
+            flat(normalize_tshark_json(input.clone(), false).unwrap()),
             expected
         );
 
         let mut different_outer_header = input;
         different_outer_header[0]["_source"]["layers"]["icmp"]["icmp.code"] = json!("1");
         assert_ne!(
-            normalize_tshark_json(different_outer_header, false).unwrap(),
+            flat(normalize_tshark_json(different_outer_header, false).unwrap()),
             expected,
         );
     }
@@ -447,7 +524,7 @@ mod tests {
                 "tcp.dstport": ["5678"],
                 "tcp.srcport": ["1234", "4321"]
             }]),
-            normalize_tshark_json(input, false).unwrap()
+            flat(normalize_tshark_json(input, false).unwrap())
         );
     }
 }

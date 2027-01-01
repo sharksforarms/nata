@@ -1,7 +1,10 @@
-use crate::layer_fields::{set_field, set_layer_fields, JsonFields};
+use crate::{
+    layer_fields::{set_field, set_layer_fields, JsonFields},
+    projection::{PacketProjection, Packets, Reference},
+};
 use nata::{
     datalink::pcapfile::{CapturePacket, CaptureReader, DataLink},
-    layer::{icmp::Icmp4, ip::Ipv4, padding::Padding, raw::Raw, tcp::Tcp, udp::Udp},
+    layer::{ether::EthernetFcs, icmp::Icmp4, padding::Padding, raw::Raw, tcp::Tcp, udp::Udp},
     packet::{ChecksumStatus, Packet, Parser},
 };
 use serde_json::Value;
@@ -77,6 +80,16 @@ pub(crate) fn render_json(
     capture: &[CapturePacket],
     verify_checksums: bool,
 ) -> Result<Value, Error> {
+    let packets = project_capture(capture, verify_checksums)?;
+    let fields: Vec<_> = packets
+        .into_iter()
+        .map(PacketProjection::into_flat_fields)
+        .collect();
+    serde_json::to_value(fields)
+        .map_err(|error| Error::Internal(format!("could not serialize Nata JSON: {error}")))
+}
+
+fn project_capture(capture: &[CapturePacket], verify_checksums: bool) -> Result<Packets, Error> {
     let parser = Parser::new();
     let mut packets = Vec::with_capacity(capture.len());
 
@@ -86,12 +99,18 @@ pub(crate) fn render_json(
             .map_err(|error| Error::Parse(format!("Nata packet parse failed: {error:?}")))?;
         check_link(&packet, capture_packet)?;
         packets.push(
-            packet_fields(&packet, capture_packet, index + 1, verify_checksums)
-                .map_err(Error::Internal)?,
+            packet_projection(
+                &packet,
+                capture_packet,
+                index + 1,
+                Reference::Tshark,
+                verify_checksums,
+            )
+            .map_err(Error::Internal)?,
         );
     }
 
-    json_value(packets)
+    Ok(packets)
 }
 
 #[derive(Default)]
@@ -107,8 +126,9 @@ pub(crate) struct RoundTrips {
 pub(crate) fn check_capture(
     path: &Path,
     counts: &mut RoundTrips,
+    reference: Reference,
     verify_checksums: bool,
-) -> Result<Value, Error> {
+) -> Result<Packets, Error> {
     let mut reader = open_capture(path)?;
     let parser = Parser::new();
     let mut projection = Ok(Vec::new());
@@ -142,7 +162,7 @@ pub(crate) fn check_capture(
         }
         if let Ok(fields) = &mut projection {
             match link.and_then(|()| {
-                packet_fields(&packet, &capture_packet, index, verify_checksums)
+                packet_projection(&packet, &capture_packet, index, reference, verify_checksums)
                     .map_err(Error::Internal)
             }) {
                 Ok(packet) => fields.push(packet),
@@ -150,7 +170,7 @@ pub(crate) fn check_capture(
             }
         }
     }
-    projection.and_then(json_value)
+    projection
 }
 
 fn check_round_trip(packet: &Packet, captured: &[u8], index: usize) -> Result<(), Error> {
@@ -172,90 +192,126 @@ fn check_round_trip(packet: &Packet, captured: &[u8], index: usize) -> Result<()
     Ok(())
 }
 
-fn json_value(packets: Vec<JsonFields>) -> Result<Value, Error> {
-    serde_json::to_value(packets)
-        .map_err(|error| Error::Internal(format!("could not serialize Nata JSON: {error}")))
-}
-
-fn packet_fields(
+fn packet_projection(
     packet: &Packet,
     capture_packet: &CapturePacket,
     packet_number: usize,
+    reference: Reference,
     verify_checksums: bool,
-) -> Result<JsonFields, String> {
-    let mut fields = JsonFields::new();
-    set_field(&mut fields, "frame.number", packet_number.to_string());
+) -> Result<PacketProjection, String> {
+    let mut projection = PacketProjection::default();
+    let frame = &mut projection.frame;
+    set_field(frame, "frame.number", packet_number.to_string());
+    set_field(frame, "frame.len", capture_packet.original_len.to_string());
     set_field(
-        &mut fields,
-        "frame.len",
-        capture_packet.original_len.to_string(),
-    );
-    set_field(
-        &mut fields,
+        frame,
         "frame.cap_len",
         capture_packet.data.len().to_string(),
     );
-
-    let mut layers = packet.iter().peekable();
-    while let Some(layer) = layers.next() {
-        set_layer_fields(layer, &mut fields)?;
-        if !layer.as_any().is::<Udp>() {
-            continue;
-        }
-        let Some(raw) = layers
-            .peek()
-            .and_then(|next| next.as_any().downcast_ref::<Raw>())
-        else {
-            continue;
-        };
-        // TShark omits udp.payload for empty datagrams.
-        set_bytes(&mut fields, "udp.payload", raw.payload());
+    if reference == Reference::Scapy {
+        set_field(
+            frame,
+            "frame.link_type",
+            u32::from(capture_packet.link_type).to_string(),
+        );
     }
-    if matches!(
+
+    let mut checks = if verify_checksums {
+        packet
+            .verify_checksums()
+            .map_err(|error| error.to_string())?
+    } else {
+        Vec::new()
+    }
+    .into_iter()
+    .peekable();
+    let cooked_link = matches!(
         capture_packet.link_type,
         DataLink::LINUX_SLL | DataLink::LINUX_SLL2
-    ) {
-        if let Some(padding) = packet.get::<Padding>() {
-            set_bytes(&mut fields, "sll.trailer", &padding.data);
+    );
+    let mut layers = packet.iter().enumerate().peekable();
+    while let Some((index, layer)) = layers.next() {
+        let mut fields = JsonFields::new();
+        set_layer_fields(layer, &mut fields)?;
+        let any = layer.as_any();
+        let payload_field = if any.is::<Udp>() {
+            Some("udp.payload")
+        } else if reference == Reference::Scapy && any.is::<Tcp>() {
+            Some("tcp.payload")
+        } else {
+            None
+        };
+        if let Some(name) = payload_field {
+            if let Some(raw) = layers
+                .peek()
+                .and_then(|(_, next)| next.as_any().downcast_ref::<Raw>())
+            {
+                set_bytes(&mut fields, name, raw.payload());
+                // The captured bytes are already represented by the transport layer.
+                layers.next();
+            }
+        }
+        if reference == Reference::Scapy {
+            if let Some(icmp) = any.downcast_ref::<Icmp4>() {
+                set_bytes(&mut fields, "icmp.payload", &icmp.data);
+            }
+            if let Some(raw) = any.downcast_ref::<Raw>() {
+                set_bytes(&mut fields, "raw.data", raw.payload());
+            }
+            if let Some(padding) = any.downcast_ref::<Padding>().filter(|_| !cooked_link) {
+                set_bytes(&mut fields, "padding.data", &padding.data);
+            }
+        }
+        if fields.is_empty() {
+            continue;
+        }
+        let kind = if fields.contains_key("ipv6.version") {
+            "ipv6"
+        } else {
+            fields
+                .keys()
+                .next()
+                .and_then(|field| field.split_once('.'))
+                .map(|(protocol, _)| protocol)
+                .ok_or("layer projection has no protocol")?
+        }
+        .to_owned();
+        if checks.peek().is_some_and(|check| check.index == index) {
+            let value = match checks.next().unwrap().status {
+                ChecksumStatus::Invalid => "0",
+                ChecksumStatus::Valid => "1",
+                ChecksumStatus::Unverifiable => "2",
+                ChecksumStatus::Absent => "3",
+            };
+            set_field(
+                &mut fields,
+                &format!("{kind}.checksum.status"),
+                value.to_string(),
+            );
+        }
+        if any.is::<EthernetFcs>() {
+            let ethernet = projection
+                .layers
+                .iter_mut()
+                .find(|layer| layer.kind == "eth")
+                .ok_or("FCS projection has no enclosing Ethernet layer")?;
+            ethernet.fields.extend(fields);
+        } else {
+            projection.push_layer(kind, fields);
         }
     }
-    if verify_checksums {
-        set_checksum_status(packet, &mut fields)?;
-    }
-    Ok(fields)
-}
 
-fn set_checksum_status(packet: &Packet, fields: &mut JsonFields) -> Result<(), String> {
-    let checks = packet
-        .verify_checksums()
-        .map_err(|error| error.to_string())?;
-    for check in checks {
-        let layer = packet
-            .iter()
-            .nth(check.index)
-            .ok_or("checksum index out of bounds")?
-            .as_any();
-        let name = if layer.is::<Ipv4>() {
-            "ip.checksum.status"
-        } else if layer.is::<Udp>() {
-            "udp.checksum.status"
-        } else if layer.is::<Tcp>() {
-            "tcp.checksum.status"
-        } else if layer.is::<Icmp4>() {
-            "icmp.checksum.status"
-        } else {
-            return Err("no checksum status field for layer".into());
-        };
-        // The numeric values exported by TShark's checksum-status fields.
-        let value = match check.status {
-            ChecksumStatus::Invalid => "0",
-            ChecksumStatus::Valid => "1",
-            ChecksumStatus::Unverifiable => "2",
-            ChecksumStatus::Absent => "3",
-        };
-        set_field(fields, name, value.to_string());
+    if cooked_link {
+        if let Some((padding, cooked)) = packet.get::<Padding>().zip(
+            projection
+                .layers
+                .iter_mut()
+                .find(|layer| layer.kind == "sll"),
+        ) {
+            set_bytes(&mut cooked.fields, "sll.trailer", &padding.data);
+        }
     }
-    Ok(())
+    Ok(projection)
 }
 
 fn set_bytes(fields: &mut JsonFields, name: &str, data: &[u8]) {

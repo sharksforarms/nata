@@ -1,4 +1,7 @@
-use crate::{nata_json, tshark_json};
+use crate::{
+    diff, nata_json,
+    projection::{Reference, ReferenceError},
+};
 use std::{
     collections::BTreeMap,
     fs,
@@ -27,6 +30,7 @@ pub(crate) fn run_suite(
     corpus_dir: &Path,
     expectations_file: &Path,
     only: Option<&str>,
+    reference: Reference,
     verify_checksums: bool,
 ) -> Result<i32, String> {
     let expectations = read_expectations(expectations_file)?;
@@ -45,7 +49,8 @@ pub(crate) fn run_suite(
     }
 
     println!(
-        "TShark JSON compatibility suite: {} capture(s)",
+        "{} JSON compatibility suite: {} capture(s)",
+        reference.name(),
         selected.len()
     );
 
@@ -55,7 +60,7 @@ pub(crate) fn run_suite(
         Vec::new()
     };
 
-    // Each comparison starts a separate TShark process. Bound peak memory
+    // Each comparison starts a separate reference decoder process. Bound peak memory
     // and keep output in manifest order regardless of completion order.
     let jobs = std::thread::available_parallelism().map_or(1, |n| n.get().min(4));
     let mut counts = SuiteCounts::default();
@@ -67,8 +72,12 @@ pub(crate) fn run_suite(
                 .map(|(name, _)| {
                     scope.spawn(move || {
                         let mut counts = nata_json::RoundTrips::default();
-                        let observed =
-                            run_case(&corpus_dir.join(name), &mut counts, verify_checksums);
+                        let observed = run_case(
+                            &corpus_dir.join(name),
+                            &mut counts,
+                            reference,
+                            verify_checksums,
+                        );
                         (observed, counts)
                     })
                 })
@@ -137,29 +146,37 @@ pub(crate) fn run_suite(
 fn run_case(
     path: &Path,
     counts: &mut nata_json::RoundTrips,
+    reference: Reference,
     verify_checksums: bool,
 ) -> Result<(ExpectedStatus, String), String> {
     use nata_json::Error;
-    let nata = match nata_json::check_capture(path, counts, verify_checksums) {
+    let nata = match nata_json::check_capture(path, counts, reference, verify_checksums) {
         Ok(value) => value,
         Err(Error::Capture(s)) => return Ok((ExpectedStatus::Capture, s)),
         Err(Error::Unsupported(s)) => return Ok((ExpectedStatus::Unsupported, s)),
         Err(Error::Parse(s)) => return Ok((ExpectedStatus::Parse, s)),
         Err(Error::Internal(s)) => return Err(s),
     };
-    let tshark = tshark_json::run_tshark_json(path, verify_checksums)
-        .map_err(|error| format!("TShark JSON generation failed: {error}"))?;
-    if nata == tshark.packets {
-        if tshark.capture_events != 0 && nata.as_array().is_some_and(Vec::is_empty) {
-            return Ok((
-                ExpectedStatus::Unsupported,
-                "capture contains only non-packet events".into(),
-            ));
+    let expected = match reference.read(path, verify_checksums) {
+        Ok(projection) => projection,
+        Err(ReferenceError::Unsupported(reason)) => {
+            return Ok((ExpectedStatus::Unsupported, reason))
         }
-        Ok((ExpectedStatus::Pass, String::new()))
-    } else {
-        Ok((ExpectedStatus::Mismatch, "JSON mismatch".into()))
+        Err(ReferenceError::Internal(reason)) => {
+            return Err(format!(
+                "{} JSON generation failed: {reason}",
+                reference.name()
+            ))
+        }
+    };
+    if nata == expected {
+        return Ok((ExpectedStatus::Pass, String::new()));
     }
+    let reason = diff::first_difference(&nata, &expected).map_or_else(
+        || "JSON mismatch".into(),
+        |heading| format!("JSON mismatch at {heading}"),
+    );
+    Ok((ExpectedStatus::Mismatch, reason))
 }
 
 fn read_expectations(path: &Path) -> Result<BTreeMap<String, ExpectedStatus>, String> {

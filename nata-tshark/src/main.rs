@@ -2,6 +2,8 @@ mod cli;
 mod diff;
 mod layer_fields;
 mod nata_json;
+mod projection;
+mod scapy_json;
 mod suite;
 mod tshark_json;
 

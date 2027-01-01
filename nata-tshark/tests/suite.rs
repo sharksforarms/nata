@@ -39,6 +39,33 @@ fn expected_failures_require_the_declared_cause() {
 }
 
 #[test]
+fn scapy_adapter_errors_fail_even_for_expected_mismatches() {
+    let capture = "test_pcap_read_write.pcap";
+    let corpus = Path::new(env!("CARGO_MANIFEST_DIR")).join("../tests/pcaps");
+    let dir = std::env::temp_dir().join(format!("nata-scapy-adapter-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let manifest = dir.join("expectations.txt");
+    fs::write(&manifest, format!("{capture} xfail:mismatch\n")).unwrap();
+    let adapter = dir.join("adapter");
+    for response in [r#"{"packets":[]}"#, r#"[{"frame":{},"layers":[]}]"#] {
+        fs::write(&adapter, format!("printf '%s\\n' '{response}'\n")).unwrap();
+        let output = Command::new(env!("CARGO_BIN_EXE_nata-tshark"))
+            .args(["suite", "--reference", "scapy"])
+            .arg(&corpus)
+            .arg(&manifest)
+            .args(["--only", capture])
+            .env("NATA_PYTHON", "/bin/sh")
+            .env("NATA_SCAPY_ADAPTER", &adapter)
+            .output()
+            .unwrap();
+        let log = String::from_utf8(output.stdout).unwrap();
+        assert!(!output.status.success(), "{}", log);
+        assert!(log.contains("invalid Scapy projection"), "{}", log);
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn round_trips_continue_after_a_frame_fails_to_decode() {
     use nata::{
         datalink::pcapfile::{CaptureRecord, DataLink, PcapFileWriter, PcapHeader},
